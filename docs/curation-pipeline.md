@@ -120,12 +120,12 @@ peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든
 
 ## 4. Kinship LLM (`lib/kinship.ts`)
 
-**입력**: `SeedContext` · **출력**: `KinshipResponse` (zod) · **모델**: `claude-sonnet-4-6`
-(tool use 강제, temperature 0.6, max_tokens **3400**(1차 하드캡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
+**입력**: `SeedContext` · **출력**: `KinshipResponse` (zod) · **모델**: `claude-sonnet-5`(2026-08-16 상향, 예전 `claude-sonnet-4-6`)
+(tool use 강제, temperature 미지정(5세대 모델은 파라미터를 거부한다 — 4.6까지는 0.6), max_tokens **3400**(1차 하드캡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
 수동 race 백스톱)
 
 - **프롬프트 정리(2026-08-16)**: 13.6k → 10.0k 토큰(Sonnet 4.6 토크나이저 기준; Sonnet 5 기준 10.5k). 6절 구조(역할+원형 / 카테고리와 개수 / kinship 규칙 / 근거 규칙 / 표기와 검증 / 출력 필드)로 재배열, 같은 규칙을 여러 곳에서 말하던 중복(정조≠kinship 5회, fit 척도 2회, 검증 규칙 3회, sonic_link 길이 3종 숫자)을 한 곳으로, 죽은 내용(audio_features 참고, 변경 이력 표기, Creep 예시 하나, 기본 off 기능 언급) 삭제. 규칙 내용은 유지.
-- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~10.0k 토큰** 정적 — count_tokens 실측 2026-08-16, 정리 전 13.6k; 캐시 write ≈ $0.038/콜, read ≈ $0.003; TTL 5분).
+- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~10.5k 토큰** 정적 — Sonnet 5 count_tokens 실측 2026-08-16; 캐시 write ≈ $0.026/콜(Sonnet 5 $2.5/M), read ≈ $0.002; TTL 5분).
   스키마 재시도·보충 콜·연속 디깅이 캐시를 히트한다. tools 블록도 캐시 프리픽스에 포함.
 - zod floor: **influence≥2, peer≥2, descendant≥1, kinship 후보≥4**
   (`CATEGORY_FLOORS`/`KINSHIP_POOL_MIN` 상수 하나를 refine과 관용 파서가 공유, 총 9곡 최소, 프롬프트상 13곡 최대). floor 이력: 3/3/2/3 →
@@ -238,11 +238,11 @@ normalize는 [glossary.md](glossary.md).
 ## 6.5. Kinship 풀 선별 (`lib/curator.ts → selectKinshipByFit` + `lib/kinshipJudge.ts`)
 
 verify·(보충)까지 끝난 accepted kinship이 **2곡 이상**이면(2026-08-16부터 — 예전엔 노출 상한 3 초과일 때만
-돌아 정확히 3곡이면 회상 순서 그대로 나갔다) **판정 콜**(`judgeKinshipFit`: Sonnet 4.6, temperature 0,
+돌아 정확히 3곡이면 회상 순서 그대로 나갔다) **판정 콜**(`judgeKinshipFit`: **Opus 5**(2026-08-16 상향, 예전 Sonnet 4.6), temperature 0,
 짧은 평가용 시스템 프롬프트(JUDGE_SYSTEM), 입력은 시드 컨텍스트 + 시드 원형(seed_archetypes, "다른 모델의
 가설"로 명시 — 판정이 먼저 스스로 공유점을 찾고 가설과 대조) + **판정용 dossier**(코드/장치·외부 사실만,
 평론 비교곡·장치 대표곡 제외) + 후보의 artist/track/album/year(순서는 id 해시로 **셔플**) — 생성 콜의
-sonic_link는 일부러 안 준다, 60s 캡 + 백스톱 race, max_tokens 1200)로 후보별 fit(0~10, 기준 = 원형 공유)·
+sonic_link는 일부러 안 준다, 60s 캡 + 백스톱 race, max_tokens 2000)로 후보별 fit(0~10, 기준 = 원형 공유)·
 known·archetype(공유 원형 이름 **전부**, " / " 구분)·shared_count(공유 원형 개수)를 다시 받는다. **공유 원형이 많을수록
 높은 fit**(1개 6~7, 2개 8~9, 3개 이상 9~10, 없으면 ≤5; 장르-정의적 특징은 세지 않음 — 2026-08-16 "조건을 더 많이
 만족하는 곡이 좋다"). 판정을 돌려받은 후보가 60% 미만이면 판정 전체를 폐기한다.
@@ -448,7 +448,7 @@ stats: {
 ## 비용 (실측: `pipeline_stats.usage`, 2026-08-16~)
 
 각 LLM 콜의 usage(input/cacheRead/cacheWrite/output 토큰, dossier의 검색 수)를 `lib/usage.ts` 원장에 모아
-`pipeline_stats.usage`로 남기고 공시 단가(Sonnet 4.6 $3/$15, 캐시 write $3.75·read $0.30, Haiku 4.5 $1/$5,
+`pipeline_stats.usage`로 남기고 공시 단가(Sonnet 5 $2/$10·캐시 write $2.5·read $0.20, Opus 5 $5/$25, Sonnet 4.6 $3/$15, Haiku 4.5 $1/$5,
 웹검색 $10/1k, 모두 1M 토큰당)로 `estUsd`를 추정한다(intent 콜은 제외, 청구서가 진실). 리포트
 (`scripts/report-pipeline-stats.ts`)가 평균/p50/p95와 단계별 평균을 찍는다. 시스템 프롬프트는 ~11.5k 토큰이라
 5분 캐시가 식은 단건 사용은 캐시 write ≈ $0.043가 붙는다. 실측 표는 [archetype-bench.md](archetype-bench.md)

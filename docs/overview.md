@@ -52,7 +52,7 @@ LLM이 영향원/동료/후속/**친족(kinship)** 카테고리로 트랙 추천
 
 - **Next.js 16.2.6** App Router + TypeScript + Tailwind 4
 - **Neon Postgres + Drizzle ORM** (`@neondatabase/serverless`, `drizzle-orm/neon-http`)
-- **Anthropic SDK** — `claude-haiku-4-5` (의도), `claude-sonnet-4-6` (친족 추천), tool use로 응답 강제
+- **Anthropic SDK** — `claude-haiku-4-5` (의도·dossier), `claude-sonnet-5` (친족 추천, 2026-08-16 상향), `claude-opus-5` (판정), tool use로 응답 강제
 - **Spotify Web API** — **Client Credentials(앱 토큰)** 전용. Search/Track/Artist 같은 공개 카탈로그 읽기만. 로그인/사용자 토큰 없음. (`docs/auth-flow.md` 참조)
 - **Last.fm API** — 시드 컨텍스트의 트랙/아티스트 태그 보조
 - **zod** — 모든 외부/LLM 응답 검증

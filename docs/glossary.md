@@ -79,7 +79,8 @@ sonic_link의 연결이 일어나는 차원(들). **고정 9종 enum:**
 | 모듈 | 모델 | 역할 |
 |------|------|------|
 | `lib/intent.ts` | `claude-haiku-4-5` | 자연어 → `Intent` 객체 (library_filter / kinship_curate / list_top / small_talk) |
-| `lib/kinship.ts` | `claude-sonnet-4-6` | 시드 컨텍스트 → 4 카테고리 트랙 추천 (tool use) |
+| `lib/kinship.ts` | `claude-sonnet-5` (2026-08-16 상향) | 시드 컨텍스트 → 4 카테고리 트랙 추천 (tool use) |
+| `lib/kinshipJudge.ts` | `claude-opus-5` (2026-08-16 상향) | 검증 통과 후보 전 카테고리 채점(kinship 원형 공유 / 계보 적합도) |
 
 tool use 응답은 모두 zod로 검증. 실패 시 1회 재시도, 그래도 실패면 에러.
 

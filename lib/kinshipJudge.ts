@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { anthropic, MODELS } from './anthropic'
+import { anthropic, MODELS, supportsTemperature } from './anthropic'
 import type { SeedContext } from './kinship'
 import { usageOf, type UsageLedger } from './usage'
 
@@ -27,13 +27,13 @@ import { usageOf, type UsageLedger } from './usage'
  *   - 생성 콜의 seed_archetypes는 **"생성기의 가설"**로 명시해서 준다(루브릭이자
  *     앵커 — 판정이 먼저 스스로 공유점을 찾고, 가설과 맞는지/가설 자체가 틀렸는지를
  *     적게 한다). 완전히 숨기는 조건은 A/B arm(docs/archetype-bench.md).
- *   - temperature 0, 짧은 시스템 프롬프트(캐시 안 함), tool 강제, 15s 캡 + 백스톱 race.
+ *   - temperature 0(4세대까지 — 5세대 모델은 파라미터 자체를 거부해 생략), 짧은 시스템 프롬프트(캐시 안 함), tool 강제, 60s 캡 + 백스톱 race.
  *   - best-effort: 실패/타임아웃/모르는 곡은 호출자가 생성 fit으로 폴백한다.
  *     known=false(그 곡을 모른다)면 fit을 쓰지 않는다 — 딥컷을 "몰라서 낮게"
  *     매기면 딥컷 철학과 충돌하므로 모르는 곡은 판정 보류가 맞다.
- *   - 모델 분리 규약(CLAUDE.md 7): 의도=Haiku, 친족=Sonnet. 판정도 Sonnet 4.6 —
- *     음악 지식이 필요한 자리라 Haiku로 내리지 않는다. 같은 모델이라 모델 고유의
- *     회상 편향은 공유한다 — 이 콜이 제거하는 건 "생성 순서 편향"이지 모델 편향이 아니다.
+ *   - 모델 분리 규약(CLAUDE.md 7): 의도=Haiku, 친족 생성=Sonnet 5, 판정=Opus 5(2026-08-16 상향 —
+ *     음악 지식이 필요한 자리라 최상위를 쓴다; 예전엔 생성과 같은 Sonnet 4.6). 판정 모델이 생성보다
+ *     강하면 "생성 순서 편향"뿐 아니라 생성 모델의 회상 편향 일부도 걸러진다.
  */
 
 export const KINSHIP_JUDGE_TIMEOUT_MS = 60_000 // 2026-08-16: 15s → 60s (하드캡 240s, Opus 5 + 전 카테고리 후보 ~15곡)
@@ -170,11 +170,12 @@ export async function judgeKinshipFit(args: {
   try {
     const apiCall = anthropic().messages.create(
       {
-        model: MODELS.kinship,
-        // 후보 7곡 × (id+fit+known+30자 why+archetype ≈ 80tok) ≈ 600tok. 1200은 하드캡 —
-        // 첫 검증에서 700이 긴 why 때문에 절단됐다(stop=max_tokens).
-        max_tokens: 1200,
-        temperature: 0,
+        model: MODELS.judge,
+        // 후보 7곡 × (id+fit+known+30자 why+archetype ≈ 80tok) ≈ 600tok. 첫 검증에서 700이 긴 why 때문에
+        // 절단돼 1200으로, 2026-08-16 Opus 5(새 토크나이저 +30%)·후보 풀 확대에 맞춰 2000으로.
+        max_tokens: 2000,
+        // Claude 5 세대는 temperature를 거부한다(400) — 5세대가 아닐 때만 0으로 고정.
+        ...(supportsTemperature(MODELS.judge) ? { temperature: 0 } : {}),
         system: JUDGE_SYSTEM,
         tools: [JUDGE_TOOL],
         tool_choice: { type: 'tool', name: JUDGE_TOOL.name },
@@ -187,7 +188,7 @@ export async function judgeKinshipFit(args: {
       backstopId = setTimeout(() => reject(new Error('judge timeout (local race)')), timeoutMs + 1_000)
     })
     const resp = await Promise.race([apiCall, backstop])
-    ledger?.add('judge', usageOf(resp, MODELS.kinship))
+    ledger?.add('judge', usageOf(resp, MODELS.judge))
     const ms = Date.now() - t0
     const tu = resp.content.find((b) => b.type === 'tool_use')
     if (!tu || tu.type !== 'tool_use') {

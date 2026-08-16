@@ -66,10 +66,19 @@ export function usageOf(resp: Anthropic.Message, model: string): LlmUsage {
   }
 }
 
-/** USD per 1M tokens (2026-08 공시가). 모델 id 접두로 매칭. */
+/** USD per 1M tokens (2026-08-16 공시가, platform.claude.com/docs/en/about-claude/pricing). 모델 id 접두로
+ * 매칭 — 먼저 맞는 항목이 이기므로 구체적인 접두를 위에 둔다. 4.7 이후 모델은 새 토크나이저라 같은 글에서
+ * 토큰이 ~30% 많이 나오지만 여기 단가는 그대로 곱하면 된다(usage가 이미 그 토크나이저 기준). */
 const PRICES: { prefix: string; input: number; output: number; cacheWrite: number; cacheRead: number }[] = [
-  { prefix: 'claude-sonnet-4', input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
+  { prefix: 'claude-fable-5', input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 },
+  { prefix: 'claude-opus-5', input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
+  { prefix: 'claude-opus-4-8', input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
+  { prefix: 'claude-opus-4-7', input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
+  { prefix: 'claude-opus-4-6', input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
+  { prefix: 'claude-opus-4-5', input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
   { prefix: 'claude-opus-4', input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5 },
+  { prefix: 'claude-sonnet-5', input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
+  { prefix: 'claude-sonnet-4', input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
   { prefix: 'claude-haiku-4', input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.1 },
 ]
 const WEB_SEARCH_USD_PER_1K = 10

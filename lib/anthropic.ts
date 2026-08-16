@@ -32,9 +32,17 @@ export function anthropic(): Anthropic {
   return cached
 }
 
+/** Claude 5 세대(claude-*-5…)는 `temperature`를 거부한다(400 "temperature is deprecated for this model") — 호출부가 파라미터를 생략할지 여기로 판단. */
+export const supportsTemperature = (model: string) => !/^claude-[a-z]+-5(?:-|$)/.test(model)
+
 export const MODELS = {
   intent: 'claude-haiku-4-5',
-  kinship: 'claude-sonnet-4-6',
+  // 2026-08-16 모델 상향(minju 승인 — "시간은 걸려도 매칭 품질"): 친족 생성 Sonnet 4.6 → Sonnet 5.
+  // 공시가 $2/$10(4.6은 $3/$15)라 비용은 같거나 낮고(새 토크나이저 +30% 감안해도 ≈동일), 지식·회상이 넓다.
+  kinship: 'claude-sonnet-5',
+  // kinship 판정(lib/kinshipJudge.ts): Sonnet 4.6 → Opus 5(temp 0). 짧은 콜(≈3k in / 0.9k out)이라
+  // 상위 모델 단가($5/$25)에도 +$0.03/건 수준. 원형 공유 판별은 음악 지식이 핵심이라 여기에 최상위를 쓴다.
+  judge: 'claude-opus-5',
   // 시드 dossier(lib/dossier.ts): Haiku + 서버측 web_search. 리서치·요약이라
   // 음악 판단이 아니고, 검색 왕복이 지연의 본체라 빠른 모델이 맞다.
   dossier: 'claude-haiku-4-5',

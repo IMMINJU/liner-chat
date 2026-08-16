@@ -1,10 +1,10 @@
-# Kinship Prompt — Sonnet 4.6 친족 추천 명세
+# Kinship Prompt — 친족 추천 명세 (생성 Sonnet 5 / 판정 Opus 5)
 
 `lib/kinship.ts`의 시스템 프롬프트 본문, tool use 스키마, 테스트 시드. **여기를 단일 진실원으로** 두고 코드는 이 문서에서 derive.
 
 ## 모델
 
-- `claude-sonnet-4-6`
+- 생성 `claude-sonnet-5`(2026-08-16 상향 — 공시가 $2/$10, 예전 `claude-sonnet-4-6` $3/$15), 판정 `claude-opus-5`(lib/kinshipJudge.ts)
 - temperature: 0.6 (창의성 ↔ 일관성 균형. 디터미니즘이 필요하면 0.3로 낮춰도 됨)
 - max_tokens: **3400 (1차 콜)** — 이력: 4000 → 3000 → 2000(당시 plain Vercel Hobby 60s 함수 한도 압박) → 2400(overshoot 실험: 9~10곡 목표가 절단 없이 들어갈 여유, 2026-07-03) → 3400(kinship 후보 풀 6~7곡 + fit/rank로 총 11~13곡 목표, 2026-08-15 — 첫 검증 6콜에서 out 2.19~2.89k, 1건이 3000에 절단돼 상향. 16ms/tok 기준 3400≈54s라 55s 콜 캡과 사실상 같은 하드캡; 실측 목표는 ~2.2-2.6k out으로 kinship 후보 sonic_link 60~80자 강제). 보충 콜은 1600 → 1800(2026-08-16, 요청 상한 5곡과 함께 — 8곡 요청 시 절단돼 빈손이던 문제). ※ Fluid Compute로 함수 한도는 300s(타임아웃 계층은 CLAUDE.md 참조).
 - temperature: 0.6 (창의성·다양성 ↔ 할루시네이션 균형. 한 번 0.4로 내려봤지만 응답 시간엔 영향 없고 kinship 카테고리의 비자명한 추천이 줄어 0.6 복귀)
