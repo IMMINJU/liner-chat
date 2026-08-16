@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { clientIpFrom, finishRequest, guardRequest, seedKeyOf } from '@/lib/guard'
 import { z } from 'zod'
 import {
   runCuration,
@@ -44,14 +45,35 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // 요청 가드 (lib/guard.ts): IP·전역 호출 수, 24시간 지출, 같은 시드 중복.
+  const seed = body.seed as CurationSeedInput
+  const guard = await guardRequest({
+    route: 'curate',
+    ip: clientIpFrom(req.headers),
+    seedKey: seedKeyOf(seed.type === 'track_id' ? { trackId: seed.track_id } : { text: seed.track_query }),
+  })
+  if (!guard.ok) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: guard.code,
+        message: guard.code,
+        ...(guard.existingCurationId ? { curationId: guard.existingCurationId } : {}),
+      },
+      { status: 429, headers: guard.retryAfterSec ? { 'Retry-After': String(guard.retryAfterSec) } : undefined }
+    )
+  }
+
   try {
     const result: CurateResult = await runCuration({
       query: body.query ?? null,
-      seed: body.seed as CurationSeedInput,
+      seed,
       parentCurationId: body.parent_curation_id ?? null,
     })
+    await finishRequest(guard.requestId, result.ok ? 'ok' : 'failed', result.ok ? result.curationId : undefined)
     return NextResponse.json(result, { status: 200 })
   } catch (err) {
+    await finishRequest(guard.requestId, 'failed')
     return NextResponse.json(
       {
         ok: false,

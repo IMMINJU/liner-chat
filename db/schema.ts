@@ -9,6 +9,7 @@ import {
   jsonb,
   primaryKey,
   uniqueIndex,
+  index,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 // type-only: lib/pipelineStats.ts는 순수 타입 파일이라 drizzle-kit 컴파일에
@@ -194,6 +195,30 @@ export const authTokens = pgTable('auth_tokens', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   scope: text('scope'),
 })
+
+/**
+ * API 요청 원장 (2026-08-16, lib/guard.ts). 로그인이 없어 누구나 /api/chat·/api/curate를 부를 수 있고
+ * 큐레이션 1건 ≈ $0.13·70초라, IP별·전역 호출 수와 24시간 추정 지출을 여기 기록으로 제한한다.
+ * 행은 요청 시작 시 outcome=null로 들어가고(진행 중도 셈에 든다) 끝나면 outcome/curation_id가 채워진다.
+ * ip_hash는 sha256(salt+ip) — 원 IP는 저장하지 않는다.
+ */
+export const apiRequests = pgTable(
+  'api_requests',
+  {
+    id: serial('id').primaryKey(),
+    route: text('route').notNull(), // 'chat' | 'curate' | 'search'
+    ipHash: text('ip_hash').notNull(),
+    /** 중복 억제 키: track_id 또는 정규화한 문장. 검색 라우트는 null */
+    seedKey: text('seed_key'),
+    outcome: text('outcome'), // null=진행 중 | 'ok' | 'failed' | 'rejected' | 'small_talk'
+    curationId: integer('curation_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    byCreated: index('api_requests_created_idx').on(t.createdAt),
+    byIp: index('api_requests_ip_created_idx').on(t.ipHash, t.createdAt),
+  })
+)
 
 export type User = typeof users.$inferSelect
 export type Artist = typeof artists.$inferSelect
