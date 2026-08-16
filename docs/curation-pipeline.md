@@ -12,9 +12,11 @@
 
 ## 타임아웃 계층 (Vercel Fluid Compute)
 
-플랫폼 300s > 라우트 `maxDuration = 120` > chat race 110s > **큐레이터 하드캡 100s**
-> Sonnet 1차 55s / 보충 30s > Spotify 요청당 10s (+429 Retry-After 5s cap) > Last.fm 5s
-> intent(Haiku) 8s.
+플랫폼 300s = 라우트 `maxDuration = 300` > chat race 280s > **큐레이터 하드캡 240s**
+> Sonnet 1차 90s / 보충 50s / 판정 30s / dossier 20s > Spotify 요청당 10s (+429 Retry-After 5s cap)
+> Last.fm 5s > intent(Haiku) 8s. (2026-08-16 확장 — 예전 120/110/100/55/30. "시간은 오래 걸려도
+매칭이 좋았으면"이라는 결정: 헤드룸 부족으로 보충·판정·압축 재시도가 잘리던 일을 없앤다.
+SDK 백스톱은 120s.)
 
 하드캡은 `Promise.race` + **AbortController**다: 캡이 발화하면 `llm_failed`를 반환하는
 동시에 abort하고, signal이 Sonnet 호출·Spotify verify·보충까지 관통한다. 저장 직전의
@@ -119,7 +121,7 @@ peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든
 ## 4. Kinship LLM (`lib/kinship.ts`)
 
 **입력**: `SeedContext` · **출력**: `KinshipResponse` (zod) · **모델**: `claude-sonnet-4-6`
-(tool use 강제, temperature 0.6, max_tokens **3400**(1차 하드캡; 보충은 1800; 절단 축소 재시도는 2400), 55s 로컬 타임아웃 + SDK signal +
+(tool use 강제, temperature 0.6, max_tokens **3400**(1차 하드캡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
 수동 race 백스톱)
 
 - **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~11.5k 토큰** 정적 — count_tokens 실측 2026-08-16, 한국어 프롬프트라 예전 표기 4.5k는 틀렸다; 캐시 write ≈ $0.043/콜, read ≈ $0.0035; TTL 5분).
@@ -239,7 +241,7 @@ verify·(보충)까지 끝난 accepted kinship이 **2곡 이상**이면(2026-08-
 짧은 평가용 시스템 프롬프트(JUDGE_SYSTEM), 입력은 시드 컨텍스트 + 시드 원형(seed_archetypes, "다른 모델의
 가설"로 명시 — 판정이 먼저 스스로 공유점을 찾고 가설과 대조) + **판정용 dossier**(코드/장치·외부 사실만,
 평론 비교곡·장치 대표곡 제외) + 후보의 artist/track/album/year(순서는 id 해시로 **셔플**) — 생성 콜의
-sonic_link는 일부러 안 준다, 15s 캡 + 백스톱 race, max_tokens 1200)로 후보별 fit(0~10, 기준 = 원형 공유)·
+sonic_link는 일부러 안 준다, 60s 캡 + 백스톱 race, max_tokens 1200)로 후보별 fit(0~10, 기준 = 원형 공유)·
 known·archetype(공유 원형 이름 **전부**, " / " 구분)·shared_count(공유 원형 개수)를 다시 받는다. **공유 원형이 많을수록
 높은 fit**(1개 6~7, 2개 8~9, 3개 이상 9~10, 없으면 ≤5; 장르-정의적 특징은 세지 않음 — 2026-08-16 "조건을 더 많이
 만족하는 곡이 좋다"). 판정을 돌려받은 후보가 60% 미만이면 판정 전체를 폐기한다.

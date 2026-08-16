@@ -40,7 +40,7 @@ import { usageOf, type UsageLedger } from './usage'
  *     UI에 "출처" 노출은 후속.
  */
 
-export const DOSSIER_TIMEOUT_MS = 15_000
+export const DOSSIER_TIMEOUT_MS = 20_000 // 2026-08-16: 15s → 20s
 const DOSSIER_MAX_SEARCHES = 3
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const CACHE_MAX = 200

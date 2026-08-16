@@ -586,7 +586,8 @@ export class KinshipLLMError extends Error {
 // With Fluid Compute (300s function ceiling, 100s curator cap) the old 35s
 // value was needlessly tight and was clipping legitimately-slow calls; 55s
 // covers the long tail of the 4-category prompt with margin to spare.
-const SONNET_CALL_TIMEOUT_MS = 55_000
+// 2026-08-16: 55s → 90s (하드캡 240s). 느린 상위 모델·큰 후보 풀도 절단 없이 끝나게.
+const SONNET_CALL_TIMEOUT_MS = 90_000
 
 // The verify-gap supplement (curator.ts) is a *second* Sonnet call inside the
 // same curation. The outer curator hard cap is 100s; after the first call
@@ -595,13 +596,14 @@ const SONNET_CALL_TIMEOUT_MS = 55_000
 // 7-track curation. If it can't finish in budget it's abandoned (the curation
 // still ships with the first call's verified tracks). Lower max_tokens to
 // match the smaller job.
-const SONNET_SUPPLEMENT_TIMEOUT_MS = 30_000
+const SONNET_SUPPLEMENT_TIMEOUT_MS = 50_000
 // 1600, up from 1200: the peer piggyback (curator.ts) can push a worst-case
 // refill to ~7 tracks (influence 2 + descendant 1 + kinship 2 + peer 2),
 // which didn't fit 1200 and would have tripped the max_tokens guard.
 // 1800 (was 1600): 요청 상한 5곡(curator) × 곡당 ~250tok + 여유. 16ms/tok 기준 ≈29s라 30s 콜 캡과
 // 같은 자리 — 더 올리려면 캡도 같이 올려야 한다(하드캡 100s 예산 안에서는 여기까지).
-const SONNET_SUPPLEMENT_MAX_TOKENS = 1_800
+// 2026-08-16: 1800 → 2400 (보충 콜 캡 50s, 16ms/tok 기준 ≈38s).
+const SONNET_SUPPLEMENT_MAX_TOKENS = 2_400
 
 /**
  * Shared Sonnet invocation: forces the submit_kinship_curation tool, races the
@@ -749,8 +751,8 @@ const RETRY_MIN_HEADROOM_MS = SONNET_CALL_TIMEOUT_MS + 8_000
 // 뒤에는 사실상 안 열린다(2026-08-16 각도3 S5). 절단은 "곡 수를 줄여 짧게" 다시
 // 부르면 되므로 더 짧은 예산(콜 캡 = 남은 시간 - 슬랙, max_tokens 2400 ≈ 38s)으로
 // 한 번 더 시도한다. 그래도 안 열리면 예전처럼 llm_failed.
-const COMPACT_RETRY_MIN_HEADROOM_MS = 34_000
-const COMPACT_RETRY_MAX_TOKENS = 2400
+const COMPACT_RETRY_MIN_HEADROOM_MS = 60_000
+const COMPACT_RETRY_MAX_TOKENS = 3000
 const COMPACT_RETRY_NOTE =
   '직전 응답이 길이 제한에서 절단됐다. 이번엔 총 9~10곡(influence 2, peer 2, descendant 1, kinship 후보 4~5)만, sonic_link는 40~60자, lineage_notes는 2문장으로 줄여 제출하라. 곡 수보다 절단이 훨씬 나쁘다.'
 /** 1차 콜 max_tokens. KINSHIP_MAX_TOKENS_FIRST는 절단 경로 검증용 개발 스위치(프로덕션 미설정). */

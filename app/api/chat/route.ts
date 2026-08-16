@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic'
 // instead of being guillotined mid-flight. 120s is a generous wall that's
 // still well inside the platform cap, so a genuinely stuck call still gets a
 // typed error rather than a raw 504.
-export const maxDuration = 120
+export const maxDuration = 300
 
 /**
  * Race envelope around runCuration. The curator has its own hard cap, but if
@@ -20,7 +20,8 @@ export const maxDuration = 120
  * timeout kicks in. Kept ~10s under maxDuration to leave room for intent
  * classification + JSON serialization on either side.
  */
-const CHAT_HARD_CAP_MS = 110_000
+// 2026-08-16: 300s(Fluid 상한)로 확장 — "시간은 걸려도 매칭 품질" 결정. 큐레이터 240s + intent/직렬화 여유.
+const CHAT_HARD_CAP_MS = 280_000
 
 async function withChatCap(work: Promise<CurateResult>): Promise<CurateResult> {
   const cap = new Promise<CurateResult>((resolve) =>

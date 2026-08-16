@@ -18,7 +18,8 @@ let cached: Anthropic | null = null
  *   - maxRetries: 0 (one slow call is bad; two stacked is what used to bust
  *     the budget — keep retries off and let the curator decide on retries).
  */
-const REQUEST_TIMEOUT_MS = 90_000
+// 2026-08-16: 90s → 120s — kinship 1차 콜 캡이 90s로 올라 SDK 백스톱은 그보다 커야 한다.
+const REQUEST_TIMEOUT_MS = 120_000
 
 export function anthropic(): Anthropic {
   if (!cached) {

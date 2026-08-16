@@ -856,7 +856,7 @@ const KINSHIP_SHOWN_MAX = 3
 // 판정 콜을 시작하려면 하드캡까지 이만큼은 남아 있어야 한다. 실측 판정 p50 ≈ 9s라 12s만 남아도
 // 돌릴 수 있고, 남은 시간이 15s+4s보다 짧으면 콜 캡을 (남은 시간 - 4s)로 줄여서 돈다 — Phase B가
 // 기본 on이 되면서 보충 발동이 늘어 예전 게이트(20s)로는 판정이 자주 빠졌다(2026-08-16 #235).
-const KINSHIP_JUDGE_MIN_HEADROOM_MS = 12_000
+const KINSHIP_JUDGE_MIN_HEADROOM_MS = 15_000
 const KINSHIP_JUDGE_SLACK_MS = 4_000
 // weak_leap kinship 후보를 peer/descendant/influence로 재귀속시키는 판정 fit 하한.
 const KINSHIP_REHOME_MIN_FIT = 6
@@ -936,7 +936,7 @@ const KINSHIP_JUDGE_MIN_FIT_SHOWN = 5
 // own 30s Sonnet budget + ~8s to re-verify the returned tracks on Spotify. If
 // less than this remains we skip the supplement and ship the first pass — a
 // curation missing one category beats a timeout that loses everything.
-const SUPPLEMENT_MIN_HEADROOM_MS = 38_000
+const SUPPLEMENT_MIN_HEADROOM_MS = 62_000 // 보충 콜 50s + 재검증 ~10s + 슬랙
 
 type VerifyAndFilterResult = {
   recs: RecWithVerified[]
@@ -1467,7 +1467,9 @@ async function saveCuration(args: {
  * Anything still running when this fires is reported as `llm_failed` (the most
  * common cause) so the chat UI shows a typed error instead of a generic 504.
  */
-const RUN_CURATION_HARD_CAP_MS = 100_000
+// 2026-08-16: 100s → 240s. Fluid 300s / chat race 280s 안. "시간은 오래 걸려도 매칭이 좋았으면"이라는
+// 결정에 따라 1차 콜 90s·보충 50s·판정 30s·압축 재시도가 전부 들어가고도 여유가 남게 잡았다.
+const RUN_CURATION_HARD_CAP_MS = 240_000
 
 // Kinship-leap audit (Phase A, log-only) budget: hard 5s race so the audit
 // can never delay the save meaningfully, and it only runs at all when at

@@ -36,7 +36,7 @@ import { usageOf, type UsageLedger } from './usage'
  *     회상 편향은 공유한다 — 이 콜이 제거하는 건 "생성 순서 편향"이지 모델 편향이 아니다.
  */
 
-export const KINSHIP_JUDGE_TIMEOUT_MS = 15_000
+export const KINSHIP_JUDGE_TIMEOUT_MS = 60_000 // 2026-08-16: 15s → 60s (하드캡 240s, Opus 5 + 전 카테고리 후보 ~15곡)
 
 const JUDGE_SYSTEM = `너는 음악 평론가다. 시드 곡 하나와 kinship 후보 곡 목록을 받는다.
 kinship = 장르·시대·국적이 달라도 음악적 DNA(정조·그루브·보컬 화법·텍스처·멜로디·진행)가 실제로 통하는 친족.
