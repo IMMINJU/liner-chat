@@ -52,9 +52,19 @@ type CurationSeedInput =
 
 시드 트랙은 fetch 시 artists/tracks에 upsert. audio_features는 정책 변경으로 채우지 않는다.
 
-## 3. Seed context + chain context (병렬, `lib/curator.ts`)
+## 3. Seed context + chain context + seed dossier (병렬, `lib/curator.ts`)
 
 **출력**: `SeedContext` (`lib/kinship.ts` 타입이 원본)
+
+- **시드 dossier** (2026-08-15~, `lib/dossier.ts`): Haiku 4.5 + Anthropic 서버측 web_search(≤3회)로
+  시드의 코드/키(출처 있을 때만), 외부 사실 ≤4, 평론이 비교한 곡 ≤3을 모으고, 로마숫자·장치는
+  `lib/harmony.ts`가 결정적으로 계산한다(키가 코드와 안 맞으면 상대조 → 첫 코드 추정, 추정이면
+  장치를 "참고만"으로 표시). 15s 캡 + 백스톱 race, best-effort, `SEED_DOSSIER=0`이면 비활성. 결과는
+  `ctx.dossier`(생성 콜용: 코드/장치·외부 사실·평론 비교곡·[SEED_DOSSIER_EXEMPLARS=1일 때만] 장치 대표곡)와
+  `ctx.dossierJudge`(판정 콜용: 코드/장치·외부 사실만)와 `pipeline_stats.dossier`(사실 본문 `factTexts` 포함)로.
+  없으면 프롬프트에 "진행 정보 없음 — 짐작하지 마라". 상세·근거·실측은 [seed-dossier.md](seed-dossier.md).
+- **참조 곡/축** (`ctx.reference` / `ctx.focusDimension`): intent의 reference/focus_dimension. 참조 곡은
+  kinship 후보 강제 포함(노출은 검증·판정 뒤), 축은 우선 축. 같은 문서 §③.
 
 - `spotifyGenres`: 아티스트 단위.
 - `lastfmTrackTags` / `lastfmArtistTags`: **가중치 포함 표기** `"shoegaze(100)"` —
@@ -87,18 +97,58 @@ type CurationSeedInput =
   스텝 — 의도된 동작). null/빈 lineage_notes는 스킵. system 프롬프트는 무변경이라
   ephemeral 캐시 프리픽스 유지, user message만 +100~200토큰.
 
+### 3.5 kinship 후보 하드 룰 (2026-08-16, 사용자 요청 ①②)
+
+- ① **장르 밖 최소 3곡**: kinship 후보 6~7곡 중 최소 3곡은 시드와 다른 장르에서(같은 장르 최대 2). 시드와 같은
+  장르이면서 연도 차 10년 미만인 곡은 kinship 후보에 넣지 말고 peer로. 집행은 세 겹 — 생성 프롬프트(권고),
+  판정 콜(같은 장르·같은 시대면 fit ≤5 하드 룰, 예외는 장르 안에서도 이례적인 비자명 원형뿐), **Phase B 감사**
+  (장르 겹침 + 연도 차 <10 → weak_leap → 선별 후순위 + floor 제외 + 보충 요청, 결정적).
+- ② **dossier 장치 후보 최소 2곡**: dossier에 화성 장치가 있으면(키 추정 "참고만" 제외) kinship 후보 중 최소 2곡은
+  그 장치를 실제로 쓰는 곡이어야 하고 `progression`에 로마숫자 진행을 적는다(모르면 짐작으로 채우지 말고 아는
+  만큼만). 관측: `kinshipPool.withProgression`(progression 적은 후보 수)·`kinshipPool.dossierDevice`.
+
+### 3.6 카테고리 시간축 재분류 (2026-08-16, 집행)
+
+verify 직후 Spotify 발매 연도(canonicalize 반영)로 카테고리 방향을 강제한다(`reclassifyByEra`): descendant인데
+시드보다 2년 넘게 앞이면 → 10년 이내면 peer, 아니면 influence; influence인데 시드보다 2년 넘게 뒤면 → peer/descendant;
+peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든 모르면 손대지 않는다. 계기: #239에서 2022년
+시드(입춘)의 "후속"에 2017년 곡(offonoff "boy")이 그대로 나갔다 — 감사(`categoryTemporalAudit`)는 세기만 했지 막지
+않았다. LLM의 원 카테고리는 `proposals[].category`, 옮긴 결과는 `proposals[].reclassifiedTo`, 건수는
+`categoryTemporalAudit.reclassified`. 재분류는 floor·보충 계산 **앞**에서 일어나므로 옮겨서 빈 칸은 보충이 채운다.
+
 ## 4. Kinship LLM (`lib/kinship.ts`)
 
 **입력**: `SeedContext` · **출력**: `KinshipResponse` (zod) · **모델**: `claude-sonnet-4-6`
-(tool use 강제, temperature 0.6, max_tokens 2400(1차 — overshoot 실험; 보충은 1600), 55s 로컬 타임아웃 + SDK signal +
+(tool use 강제, temperature 0.6, max_tokens **3400**(1차 하드캡; 보충은 1800; 절단 축소 재시도는 2400), 55s 로컬 타임아웃 + SDK signal +
 수동 race 백스톱)
 
-- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(~4.5k 토큰 정적, TTL 5분).
+- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~11.5k 토큰** 정적 — count_tokens 실측 2026-08-16, 한국어 프롬프트라 예전 표기 4.5k는 틀렸다; 캐시 write ≈ $0.043/콜, read ≈ $0.0035; TTL 5분).
   스키마 재시도·보충 콜·연속 디깅이 캐시를 히트한다. tools 블록도 캐시 프리픽스에 포함.
-- zod floor: **influence≥2, peer≥2, descendant≥1, kinship≥2** (총 7곡 최소,
-  프롬프트상 12곡 최대). floor 이력: 3/3/2/3 → 2/2/2/3 → 2/2/1/2 (wall-clock 때문).
-- `stop_reason === 'max_tokens'`면 명시적 에러("절단됨 — 곡 수를 줄여라")로 던진다.
-  절단이 스키마 미스로 위장돼 원인 불명 재시도를 태우는 것 방지.
+- zod floor: **influence≥2, peer≥2, descendant≥1, kinship 후보≥4**
+  (`CATEGORY_FLOORS`/`KINSHIP_POOL_MIN` 상수 하나를 refine과 관용 파서가 공유, 총 9곡 최소, 프롬프트상 13곡 최대). floor 이력: 3/3/2/3 →
+  2/2/2/3 → 2/2/1/2 (wall-clock 때문) → 2/2/1/**후보 4** (2026-08-15 kinship 풀,
+  §6.5). kinship의 *노출* floor는 여전히 2이고 그건 보충 트리거(§7)가 본다.
+- **원형(archetype) 우선** (2026-08-15~): Sonnet은 시드의 이름 붙일 수 있는 원형 2~4개(그루브 원형/보컬 발성
+  모드/화성 장치/구조적 사건/텍스처)를 `seed_archetypes`로 먼저 명명하고, kinship 후보는 그중 하나를
+  공유해야 한다(`shared_archetype`). 정조만 같은 곡은 kinship이 아니다. 일관형/여정형은 큐레이션 전체의
+  결·배열에만. 근거·검증은 [archetype-bench.md](archetype-bench.md). `pipeline_stats.seedArchetypes`,
+  `proposals[].sharedArchetype/archetypeJudge`로 관측.
+- **kinship은 후보 풀로 낸다** (2026-08-15~): 최종 2~3곡이 아니라 **후보 6~7곡**을
+  `fit`(0~10, 시드와의 실제 DNA 일치도, LLM 자기신고)과 함께. 모든 트랙에 `fit`이
+  필수 필드지만 선별에 쓰이는 건 kinship뿐. 근거: 같은 프롬프트로 kinship 칸에 바로
+  써넣게 하면 Portishead "Glory Box"류 대표곡이 시드와 무관하게 6/6 나왔지만, 후보를
+  펼쳐 채점하게 하면 6/6 미채택(중위 fit) — 선택이 적합도가 아니라 프로토타입 우선으로
+  일어난다는 실측(2026-08-15 실험, 메모리/세션 기록). 총 목표는 11~12곡(최대 13: influence 2,
+  peer 2, descendant 1, kinship 후보 6~7), max_tokens 2400→**3400**(하드캡 — 16ms/tok 기준 55s 콜 캡과
+  같은 자리; 실측 목표 ~2.2-2.6k out).
+- `stop_reason === 'max_tokens'`면 명시적 에러("절단됨 — 곡 수를 줄여라", `truncated=true`)로 던진다.
+  절단이 스키마 미스로 위장돼 원인 불명 재시도를 태우는 것 방지. **절단 축소 재시도**(2026-08-16):
+  일반 재시도 창(63s)이 안 열려도 34s 이상 남아 있으면 max_tokens 2400 + "9~10곡·sonic_link 40~60자"
+  메모로 한 번 더 부른다(dossier 뒤에는 일반 재시도 창이 사실상 안 열려 절단=llm_failed였던 경로).
+- **floor 미달 + 재시도 헤드룸 없음 → 부분 응답으로 진행**(2026-08-16): 1차 응답이 파싱은 됐는데 카테고리 floor만
+  못 채웠고(예: kinship 후보 3) 재시도 창(63s)이 안 열리면, kinship ≥2·다른 카테고리 합 ≥2·총 ≥5인 한 그 응답으로
+  진행하고 보충 콜이 채운다(`KinshipLLMError.partial`). 예전엔 llm_failed로 죽어 45초짜리 정상 응답이 통째로
+  버려졌다(ryo(supercell) "ワールドイズマイン" 실패). 스킵 로그에 미달 사유를 남긴다.
 - 스키마 미스 시 재시도 1회(검증 메시지를 피드백으로) — 단 하드캡까지
   `RETRY_MIN_HEADROOM_MS`(55s+8s) 이상 남았을 때만, 그리고 abort 안 됐을 때만.
 
@@ -208,16 +258,75 @@ normalize는 [glossary.md](glossary.md).
   (디깅 체인이면) 체인 상위 아티스트. **라이브러리 중복 제외는 폐지** (라이브러리 없음).
 - 다양성 캡: 카테고리 내 같은 아티스트 1곡, 큐레이션 전체 2곡.
 - 상태(`FilterState`)는 1차/보충 패스가 공유 — 보충이 1차 수락분과 중복될 수 없다.
+- **제안 전수 기록**: verifyBatch는 제안마다 처리 결과(`ProposalOutcome`: shown /
+  surplus / verify_failed(reason) / duplicate / diversity / infra)를 만들어
+  `pipeline_stats.proposals`(40캡)로 영속한다. failSamples(12캡)만으론 수락분과
+  중복/다양성 드랍의 곡명이 안 남아 "제안 자체가 있었나"를 코드 정독으로 답해야
+  했던 공백(2026-08-15 조사)을 메운다.
+
+## 6.5. Kinship 풀 선별 (`lib/curator.ts → selectKinshipByFit` + `lib/kinshipJudge.ts`)
+
+verify·(보충)까지 끝난 accepted kinship이 **2곡 이상**이면(2026-08-16부터 — 예전엔 노출 상한 3 초과일 때만
+돌아 정확히 3곡이면 회상 순서 그대로 나갔다) **판정 콜**(`judgeKinshipFit`: Sonnet 4.6, temperature 0,
+짧은 평가용 시스템 프롬프트(JUDGE_SYSTEM), 입력은 시드 컨텍스트 + 시드 원형(seed_archetypes, "다른 모델의
+가설"로 명시 — 판정이 먼저 스스로 공유점을 찾고 가설과 대조) + **판정용 dossier**(코드/장치·외부 사실만,
+평론 비교곡·장치 대표곡 제외) + 후보의 artist/track/album/year(순서는 id 해시로 **셔플**) — 생성 콜의
+sonic_link는 일부러 안 준다, 15s 캡 + 백스톱 race, max_tokens 1200)로 후보별 fit(0~10, 기준 = 원형 공유)·
+known·archetype(공유 원형 이름 **전부**, " / " 구분)·shared_count(공유 원형 개수)를 다시 받는다. **공유 원형이 많을수록
+높은 fit**(1개 6~7, 2개 8~9, 3개 이상 9~10, 없으면 ≤5; 장르-정의적 특징은 세지 않음 — 2026-08-16 "조건을 더 많이
+만족하는 곡이 좋다"). 판정을 돌려받은 후보가 60% 미만이면 판정 전체를 폐기한다.
+그다음 ① Phase B weak_leap 아님 ② **판정 fit 내림차순**(known=false·미판정 곡은 생성 fit으로 *대체*하지
+않고 판정된 곡 뒤의 별도 티어) ②′ 판정 fit 동점이면 **공유 원형 개수** 많은 쪽 ③ `kinship_rank` 오름차순 ④ 생성 fit
+내림차순으로 정렬해 상위 3만 노출하고
+나머지는 **surplus**로 뺀다(저장·응답 모두 제외, `proposals`에는 status=surplus — 수락(shown)이었던 제안만
+뒤집는다). "blind"의 실제 범위는 여기까지다: 같은 모델이라 모델 고유의 회상 편향은 공유하며, 이 콜이 제거하는
+건 생성 순서 편향이다(2026-08-16 교차검증 결론 — 좁은 가치는 실증, 전반 품질 향상은 사람 평가 전까지 미검증).
+
+왜 판정 콜이 필요한가(2026-08-15 실측): 생성 콜 안에서 매기게 한 fit·kinship_rank는
+회상 순서와 거의 일치했다(rank 1,2,3 ≈ 떠오른 순서 1,2,3; 6콜 중 4콜에서 Portishead가
+rank≤3). "먼저 떠오른 대표곡"이 그대로 1위가 되는 구멍은 생성 콜 안에서는 안 닫힌다.
+같은 모델이라도 평가 모드에서는 변별력이 생겼다 — 판정 fit은 3~9로 갈렸고, 생성 rank 1이
+판정 5(R.E.M. "Nightswimming": 피아노 발라드라 리프·그루브 없음)로 내려가는 식의 역전이
+잦았다. 판정 도입 후 같은 6콜 표본에서 Portishead 노출 6/6(현행) → 4/6(rank 선별) →
+**1/6**(판정 선별, 그것도 판정 6점 동점 3위). LEAP_PHASE_B=1로 weak_leap 판정된 픽은
+잉여가 있으면 뒤로 밀린다(약도약을 보충 콜로 메우기 전에 풀 안에서 먼저 대체).
+노출 kinship은 선별 순으로 저장되므로 `position 0`이 1위다.
+
+- 판정은 best-effort: 헤드룸(하드캡까지 20s) 부족·abort·타임아웃·스키마 미스·커버리지 미달이면
+  `kinshipPool.judge.status`만 남기고 rank/fit로 폴백. 후보가 2곡 미만이면 콜 자체를 안 하고
+  `judge.status='not_needed'`를 기록한다. `KINSHIP_JUDGE=0`(벤치 A/B 전용)이면 `disabled`. 비용: 콜 1회 ≈ 7~12s, ~600 out tok.
+- known=false(판정이 그 곡을 모른다)면 그 곡은 판정된 곡 뒤 티어로 간다(생성 fit로 대체하지
+  않는다 — 척도가 달라 "모르는 곡일수록 위로" 가는 역인센티브 방지). 딥컷을 "몰라서 낮게" 매기지도
+  않는다. DB 실측(2026-08-16): 판정 240곡 중 known=false 0건 — 판정이 이 탈출구를 안 쓴다는 것 자체가
+  관측 대상.
+
+- 보충 deficit 판단은 선별 **이전**의 accepted 기준 — 풀이 노출 floor(2) 아래로
+  떨어졌을 때만 kinship 보충이 나간다. 후보 6~7 중 2개 미만이 살아남는 경우는 드물어
+  kinship 보충 발동률이 내려가야 정상(캘리브레이션 리포트 `supplement` 절에서 확인).
+- 관측: `pipeline_stats.kinshipPool = { proposed, verified, shown, surplus, fitShown[],
+  fitSurplus[], judge?: { status(ok|not_needed|skipped|timeout|failed), ms, coverage?, fitJudgeShown[], fitJudgeSurplus[] } }` +
+  `proposals[].rank`/`fitJudge`/`archetypeJudge`/`sharedCountJudge`(회상 순서=배열 순서·생성 fit·판정 fit·공유 원형 수를 나란히 두면
+  "먼저 떠오른 곡이 그대로 1위였는가, 판정이 그걸 뒤집었는가"가 곡 단위로 보인다). 리포트는 노출 fit 평균 vs 잉여 fit 평균을 찍는다 — 차이가 1 미만이면
+  fit이 변별력 없는 자기신고(전부 8~9)라는 경고.
+- 왜 3인가: "강한 픽 몇 곡이 길고 약한 목록보다 낫다"는 제품 판단과, kinship이 핵심
+  카테고리라 2로 잘라 발견의 폭을 좁히지 않으려는 절충. 값은 상수 하나.
+- 하지 않는 것: 큐레이션 간 이력 기반 회피/배제. 같은 곡이 다른 큐레이션에 또 나오는
+  것 자체는 문제가 아니라는 제품 판단(2026-08-15) — 문제는 "적합도가 아니라 먼저
+  떠올라서 뽑히는 것"이고, 그건 선별 절차로 푼다.
 
 ## 7. 보충 (verify-gap supplement, `lib/curator.ts → verifyAndFilter` + `lib/kinship.ts → supplementKinship`)
 
 verify 후 카테고리가 floor **미만**이면(비어있을 때만이 아니라) Sonnet 보충 1회:
 
-- 트리거 대상: influence(→2), descendant(→1), kinship(→2). **peer는 단독
-  트리거에서만 제외** (peer만 얇을 땐 왕복 비용이 아깝다는 제품 판단) — 단, 핵심
-  카테고리가 이미 보충을 발동시키면 **peer 결핍(→2)도 같은 콜에 piggyback**한다
-  (왕복 추가 0; 이걸 위해 보충 max_tokens 1200→1600). peer가 그래도 0이면 UI는
-  그 카테고리를 렌더하지 않는다.
+- 트리거 대상: influence(→2), descendant(→1), kinship(→2), **peer(→1, 0일 때만 — 2026-08-16**: 입춘
+  #216/#237이 peer 0으로 나갔다). peer가 1로 얇은 것만으론 왕복하지 않되, 핵심 카테고리가 이미 보충을
+  발동시키면 **peer 결핍(→2)도 같은 콜에 piggyback**한다(왕복 추가 0). peer가 그래도 0이면 UI는 그
+  카테고리를 렌더하지 않는다.
+- **총 요청량 상한 5곡**(2026-08-16): 8곡(3+2+3)을 요청하면 보충 응답이 max_tokens에 절단돼 빈손으로
+  끝났다(#205/#215/#221/#226/#235 — outcome=failed, added 0, 25~26s 소모). 곡당 출력이 fit/rank/progression/
+  원형까지 ~250tok라 8곡은 1,600~1,800에 안 들어간다. 우선순위(kinship > influence > descendant > peer)로
+  결핍부터 채우고 남는 자리에 여유분 1. 보충 sonic_link는 40~60자로 짧게. max_tokens 1600→**1800**(16ms/tok
+  기준 ≈29s, 30s 콜 캡과 같은 자리).
 - 하드캡까지 38s(`SUPPLEMENT_MIN_HEADROOM_MS`) 미만 남았으면 건너뛰고 1차 결과로 출하.
 - **과잉 요청**: 보충분도 verify에서 깎이므로 실제 요청량은 결핍+1(카테고리당
   상한 3). floor/게이트 판단은 원 결핍 기준이고, stats에는 `deficits`(원 결핍)와
@@ -269,9 +378,10 @@ kinship 픽이 실제로 "시대나 장르의 강을 건넜는지"를 메타데�
   "미검증"으로 남아 있고, weak_leap 판정(1차 배치 6/17, 전부 규칙상 정당)이
   현재 유일하게 검증된 경로다.
 
-축적된 `pipeline_stats.leap` 분포로 오탐률을 본 뒤에만 Phase B를 활성한다 —
-**B0(구현됨, `LEAP_PHASE_B` flag off)는 floor 제외+보충**(아래 참조)이고, peer
-재분류는 B1 후보로 보류.
+**2026-08-16부터 Phase B(B0)는 기본 on**(`LEAP_PHASE_B=0`으로만 끈다) — "같은 장르·같은 시대 후보는
+kinship이 아니다"를 프롬프트 권고가 아니라 장르 겹침(Spotify 아티스트 장르·Last.fm 태그, generic 제외)
++ 연도 차 10년 미만으로 **결정적으로 집행**하기 위해(사용자 요청). B0는 floor 제외+선별 후순위+보충
+(아래 참조)이고, peer 재분류는 B1 후보로 보류. 감사 재료가 없어 unknown이면 집행하지 않는다.
 
 **집계 리포트**: `pnpm tsx scripts/report-pipeline-stats.ts [--since=YYYY-MM-DD]
 [--calibration-only|--exclude-calibration]` — v:1 행만 정식 집계(미래 v/파손 행은
@@ -282,7 +392,7 @@ kinship 픽이 실제로 "시대나 장르의 강을 건넜는지"를 메타데�
 도입 전/후 비교용, calibration 필터는 능동 수집 표본과 유기 표본의 분리용
 (프로덕션 수동 배치는 마커가 없으므로 `--since`로 자른다).
 
-**카테고리 시간축 감사 (log-only)**: 최종 recs에서 influence가 시드보다 뒤(+2 초과)
+**카테고리 시간축 감사 (2026-08-16부터 §3.6 재분류가 먼저 집행하고, 이 감사는 잔여 확인용 — 정상이면 0)**: 최종 recs에서 influence가 시드보다 뒤(+2 초과)
 / descendant가 앞(-2 미만) / peer |Δ|>10을 카운트해 `[audit]` 로그 +
 `pipeline_stats.categoryTemporalAudit`에 저장. 집행 없음 — canonicalize된 연도
 기준이라 원발매연도 오차가 남는 **품질 신호**다 (leap Phase A 패턴).
@@ -309,16 +419,17 @@ userNote에는 아예 넣지 않는다(인공 문자열 오염 방지).
 ⚠ 실비용 발생 — `--yes` 없이는 계획만 출력. 부수 실측: wiki 커버리지(#5 채택
 판단), canonicalize 발동률.
 
-**Phase B(B0) — `LEAP_PHASE_B=1` (기본 off)**: 감사가 1차 verify 직후로 이동,
-`weak_leap` 픽을 **kinship floor 계산에서만 제외**(카테고리 무변경·픽 유지 —
+**Phase B(B0) — 기본 on(`LEAP_PHASE_B=0`이면 off)**: 감사가 1차 verify 직후로 이동,
+`weak_leap` 픽을 **kinship floor 계산에서 제외하고 선별(§6.5)에서 뒤로 민다**(카테고리 무변경·픽 유지 —
 비파괴. peer 재분류는 B1로 보류) → 보충이 "강을 건너는" 픽을 추가. ok verdicts만
-집행 근거(timeout/skip이면 제외 없음), 헤드룸 게이트 43s(감사 5s + 보충 38s 직렬).
+집행 근거(timeout/skip이면 제외 없음), 헤드룸 게이트 13s(감사 5s + 슬랙 8s — 예전 43s는 보충 헤드룸까지
+합산해 Sonnet이 조금만 늦어도 감사가 빠졌다; 보충은 자기 게이트를 따로 본다).
 알려진 트레이드오프: ① 보충 추가 kinship 픽은 미감사
 (`pipeline_stats.phaseB.supplementAudited=false`로 기록), ② weak 픽이 kinship
 라벨로 계속 노출되는 희석(리포트의 weakExcluded로 관측), ③ 총곡수 캡 없음 —
-B0의 추가분은 kinship floor(2)로 유계. **캘리브레이션 리포트로 카나리아
-(NewJeans↔동시대 R&B가 weak_leap / L.A. Woman↔La Grange가 exception_nonobvious)
-확인 전에는 켜지 말 것.**
+B0의 추가분은 kinship floor(2)로 유계. 카나리아(NewJeans↔동시대 R&B가 weak_leap / L.A. Woman↔La Grange가
+exception_nonobvious)는 2026-08-15 1차 배치에서 weak_leap 6/17 전부 규칙상 정당으로 확인됐고, 2026-08-16
+사용자 요청으로 켰다 — 리포트의 weakExcluded·leap 분포로 계속 관측한다.
 
 ## 8. Save gate + DB save (`lib/curator.ts → saveCuration`)
 
@@ -330,8 +441,8 @@ INSERT INTO curations (user_id, query, seed_track_id, parent_curation_id, lineag
 INSERT INTO curation_tracks (curation_id, track_id, category, sonic_link, link_dimensions, position) VALUES ...;
 ```
 
-`user_id`는 항상 `LOCAL_USER`. position은 카테고리 내 수락 순서. `pipeline_stats`는
-verify 사유별/카테고리별 집계 + 보충 결과 + leap verdicts + 타이밍
+`user_id`는 항상 `LOCAL_USER`. position은 카테고리 내 수락 순서(kinship만 fit 내림차순 — §6.5). `pipeline_stats`는
+verify 사유별/카테고리별 집계 + 보충 결과 + leap verdicts + 제안 전수(proposals) + kinship 풀 요약(kinshipPool) + 타이밍
 (`lib/pipelineStats.ts`의 `PipelineStatsV1`, [data-model.md](data-model.md) 참조) —
 API 응답에는 나가지 않는 DB 전용 관측 데이터.
 
@@ -356,10 +467,22 @@ stats: {
 → 파이프라인 처음부터. 체인 컨텍스트(3절)가 상위 아티스트를 프롬프트+필터 양쪽에서
 제외한다. **플레이리스트 저장은 로그인 제거와 함께 폐지** ([auth-flow.md](auth-flow.md)).
 
+## 비용 (실측: `pipeline_stats.usage`, 2026-08-16~)
+
+각 LLM 콜의 usage(input/cacheRead/cacheWrite/output 토큰, dossier의 검색 수)를 `lib/usage.ts` 원장에 모아
+`pipeline_stats.usage`로 남기고 공시 단가(Sonnet 4.6 $3/$15, 캐시 write $3.75·read $0.30, Haiku 4.5 $1/$5,
+웹검색 $10/1k, 모두 1M 토큰당)로 `estUsd`를 추정한다(intent 콜은 제외, 청구서가 진실). 리포트
+(`scripts/report-pipeline-stats.ts`)가 평균/p50/p95와 단계별 평균을 찍는다. 시스템 프롬프트는 ~11.5k 토큰이라
+5분 캐시가 식은 단건 사용은 캐시 write ≈ $0.043가 붙는다. 실측 표는 [archetype-bench.md](archetype-bench.md)
+반복 측정 절.
+
 ## 지연 예상 (실측 기준)
 
-건강한 큐레이션 25-40s. 지배 항은 Sonnet 1차(55s 캡)이고, verify는 동시성 4 기준
-~10곡에 2-6s, 보충 발동 시 +30s 캡. `[curate] TOTAL` 로그가 단계별 breakdown을 찍는다
+건강한 큐레이션 45-80s. 시드 dossier +7~14s(Sonnet 앞, 캐시 히트면 0), 지배 항은 Sonnet 1차(55s 캡,
+kinship 풀 도입으로 출력이 ~2.1-2.8k tok, 실측 33-45s)이고, verify는 동시성 4 기준 ~13곡에 2-4s,
+kinship 판정 콜 +7-12s(후보 ≥2면), 보충 발동 시 +30s 캡. 캘리브레이션 41건 실측(2026-08-16 DB): 총 p50 75s,
+Sonnet 1차 p50 44s, dossier 평균 8.5s, 판정 평균 9.5s, 보충 발동 56%(대부분 influence 결손). e2e 실측(2026-08-15): #81 58s
+(dossier 없음), #83 50.5s(dossier 6.7s 포함, 보충 없음), #82 79.6s(dossier + descendant 보충 13.6s). `[curate] TOTAL` 로그가 단계별 breakdown을 찍는다
 (seed/ctx/sonnet/verify/save).
 
 ## 실패 시 사용자 메시지

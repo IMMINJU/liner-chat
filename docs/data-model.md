@@ -120,12 +120,27 @@
 | `parent_curation_id` FK→curations NULL — 디깅 체인 부모 |
 | `lineage_notes` text — Sonnet의 시드 전체 분석 2-3문장 |
 | `pipeline_stats` jsonb NULL — 파이프라인 관측 데이터 (아래) |
+
+### `api_requests` (2026-08-16, `0004` 마이그레이션 — 요청 가드 원장, `lib/guard.ts`)
+
+| 컬럼 | 설명 |
+|---|---|
+| `route` | 'chat' / 'curate' / 'search' |
+| `ip_hash` | sha256(salt+IP) 앞 24자 — 원 IP는 저장하지 않음 |
+| `seed_key` | 중복 억제 키(`id:<track_id>` 또는 `q:<정규화 문장>`), 검색은 null |
+| `outcome` | null=진행 중 / ok / failed / rejected / small_talk |
+| `curation_id` | 성공 시 만들어진 큐레이션 |
+| `created_at` | timestamptz |
+
+인덱스: created_at, (ip_hash, created_at). 한도 계산은 이 표의 count와 `curations.pipeline_stats->usage->estUsd` 합.
 | `created_at` |
 
 `pipeline_stats`는 `lib/pipelineStats.ts`의 `PipelineStatsV1`(스키마 버전 `v: 1` 포함)이
 단일 진실원이다: verify 사유별 탈락(`failuresByReason`)·카테고리별 제안/수락, 보충 콜
 attempted/skippedReason/deficits/added, leap 감사 결과(`status` + verdicts — timeout도
-기록해 증거가 조용히 사라지지 않게), 단계별 타이밍. **API 응답 계약(CurateOk.stats)과
+기록해 증거가 조용히 사라지지 않게), 단계별 타이밍, 그리고 2026-08-15부터 optional-additive로
+제안 전수 처리 결과(`proposals`: shown/surplus/verify_failed/duplicate/diversity/infra, 40캡)와
+kinship 후보 풀 요약(`kinshipPool`: proposed→verified→shown, fit 목록, judge{status ok|not_needed|skipped|timeout|failed, coverage}), 시드 dossier(`dossier`: chords·factTexts·similar·sameDeviceSongs·sources), 조향 입력(`steering`: reference/focus), `timings.dossier/judge`, LLM 사용량(`usage`: 단계별 input/cacheRead/cacheWrite/output 토큰·검색 수 + 공시 단가 추정 `estUsd`, `lib/usage.ts`)(2026-08-16 추가, 전부 optional-additive라 v는 1 유지). **API 응답 계약(CurateOk.stats)과
 무관한 DB 전용 관측 데이터**로, leap Phase B 결정과 verify 규칙 캘리브레이션의 근거다.
 과거 행은 NULL (마이그레이션 `0003_blue_may_parker.sql`).
 

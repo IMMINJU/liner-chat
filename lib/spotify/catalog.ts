@@ -20,7 +20,7 @@ import { upsertArtistsFromTracks, upsertTracks } from './upsert'
 
 export type SpotifyTrackWithPopularity = SpotifyTrack & { popularity: number }
 
-function normalizeForMatch(s: string): string {
+export function normalizeForMatch(s: string): string {
   return s
     .toLowerCase()
     .normalize('NFKD')
@@ -59,7 +59,7 @@ function yearOf(date: string | undefined | null): number | null {
 const SEED_NOISE_RE =
   /\bkaraoke\b|\btribute\b|\bmade famous\b|\bin the style of\b|\b8[- ]?bit\b|\blullaby\b|\bcover version\b|\boriginally performed\b/i
 
-function isNoiseCandidate(c: SpotifyTrackWithPopularity): boolean {
+export function isNoiseCandidate(c: SpotifyTrackWithPopularity): boolean {
   return (
     SEED_NOISE_RE.test(c.artists[0]?.name ?? '') ||
     SEED_NOISE_RE.test(c.album?.name ?? '') ||
@@ -318,7 +318,7 @@ const VARIANT_NOISE_RE =
  * cut). The dash rule cuts from the first " - " separator so hyphenated
  * words inside the tail ("Re-Recorded") are still seen as one segment.
  */
-function stripVersionNoise(raw: string): string {
+export function stripVersionNoise(raw: string): string {
   const strippable = (m: string) =>
     EQUIV_NOISE_RE.test(m) && !VARIANT_NOISE_RE.test(m)
   let s = raw

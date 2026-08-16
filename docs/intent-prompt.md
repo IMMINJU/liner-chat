@@ -28,9 +28,18 @@ type Intent =
         track_hint?: string    // 경계 확실할 때만
       }
       depth?: 'mainstream' | 'balanced' | 'deep'
+      reference?: { artist?: string; track: string; note?: string }   // 사용자가 지목한 참조 곡 (2026-08-15)
+      focus_dimension?: LinkDimension                                  // 사용자가 지목한 연결 축 (9종 enum)
     }
   | { kind: 'small_talk' }
 ```
+
+`reference`/`focus_dimension`은 사용자가 시드와 **다른 곡을 참조점**으로 댔거나("~같은",
+"~처럼", "~랑 비슷한") 연결 축을 명시했을 때만 채워진다. 시드는 "좋아한다/기준" 곡, 참조 곡은
+비교 대상. 원문 한 문장에 곡이 둘이면 시드 오추출 위험이 있어 userNote와 별개 필드로 둔다.
+curator는 참조 곡을 kinship 후보에 강제 포함(노출은 검증·판정 뒤 결정), 축은 우선 축으로 렌더한다
+([seed-dossier.md](seed-dossier.md) §③). 실측: "한로로 입춘 코드 진행이 Radiohead Creep이랑 비슷한데
+그 축으로" → seed=한로로 입춘, reference={Radiohead, Creep, "코드 진행이 비슷"}, focus=progression.
 
 `artist_hint`/`track_hint`는 아티스트/곡 제목 **경계가 확실할 때만** 채운다 —
 있으면 시드 해석이 `track:"T" artist:"A"` 필드필터 검색을 1차로 시도(미스 시
@@ -57,6 +66,8 @@ max_tokens/floor/verify 예산까지 엮어 별도 설계할 것.
 >    - seed.type 은 항상 'track_text'.
 >    - track_query 는 "<artist> <track>" 형식으로 묶는다. 아티스트가 없으면 곡 제목만이라도 넣는다.
 >    - depth 는 사용자가 **명시적으로** 깊이/대중성을 조향할 때만 넣는다: "더 유명한 걸로"/"입문용"/"대중적인" → 'mainstream', "더 깊게"/"희귀한"/"안 알려진"/"딥컷" → 'deep'. 그런 표현이 없으면 depth 자체를 생략하라 (추측 금지).
+>    - 사용자가 시드와 **다른 곡을 참조점**으로 댔으면 reference 에 넣어라 (예: "한로로 입춘 코드 진행이 Radiohead Creep이랑 비슷한데 그 축으로" → seed=한로로 입춘, reference={artist:"Radiohead", track:"Creep", note:"코드 진행이 비슷"}). **시드는 사용자가 좋아한다고/기준으로 삼는다고 말한 곡**이고, 참조 곡은 "~같은", "~처럼", "~랑 비슷한"으로 비교 대상이 된 곡이다. 참조 곡이 없으면 reference 를 생략하라. 두 곡 중 어느 게 시드인지 불확실하면 문장에서 먼저 나온 곡을 시드로.
+>    - 사용자가 연결 축을 명시했으면 focus_dimension 에 9종 중 하나: 코드 진행/화성 → 'progression', 멜로디/후렴 → 'melody', 그루브/리듬 패턴 → 'groove', 템포/빠르기/박자/BPM → 'tempo_feel', 보컬/창법 → 'vocal_style', 분위기 → 'mood', 질감/사운드/편성 → 'texture', 가사/화법 → 'narrative', 구성 → 'structure'. 명시 없으면 생략.
 >
 > 2. small_talk — 추천 대상 곡이 분명하지 않은 일반 대화/인사/도움 요청, 또는 곡을 특정하지 못한 모호한 추천 요청.
 >
@@ -94,6 +105,17 @@ const INTENT_TOOL = {
         enum: ['mainstream', 'balanced', 'deep'],
         description: '사용자가 명시적으로 깊이/대중성을 조향한 경우만. 명시 없으면 생략.',
       },
+      reference: {
+        type: 'object',
+        description: '사용자가 시드와 다른 곡을 참조점("~같은", "~처럼", "~랑 비슷한")으로 댄 경우만. 없으면 생략.',
+        properties: { artist: { type: 'string' }, track: { type: 'string' }, note: { type: 'string' } },
+        required: ['track'],
+      },
+      focus_dimension: {
+        type: 'string',
+        enum: [...LINK_DIMENSIONS],
+        description: '사용자가 연결 축을 명시한 경우만(코드 진행→progression 등). 없으면 생략.',
+      },
     },
   },
 }
@@ -112,6 +134,8 @@ const IntentSchema = z.discriminatedUnion('kind', [
       track_query: z.string().min(1),
     }),
     depth: z.enum(['mainstream', 'balanced', 'deep']).optional(),
+    reference: z.object({ artist: z.string().min(1).optional(), track: z.string().min(1), note: z.string().min(1).optional() }).optional(),
+    focus_dimension: z.enum(LINK_DIMENSIONS).optional(),
   }),
   z.object({ kind: z.literal('small_talk') }),
 ])
@@ -131,3 +155,6 @@ tool 미호출 / 스키마 미스 / 예외 / 타임아웃 → 전부 `{ kind: 's
 | "20곡 추천해줘, Creep 같은 걸로" | kinship_curate (수량은 무시된다 — size 필드 없음) |
 | "Creep 같은 건데 더 안 알려진 걸로" | kinship_curate, depth='deep' |
 | "Creep 같은 곡, 입문하기 좋은 걸로" | kinship_curate, depth='mainstream' |
+| "한로로 입춘 코드 진행이 Radiohead Creep이랑 비슷한데 그 축으로 친족 찾아줘" | kinship_curate, seed=한로로 입춘, reference={Radiohead, Creep, "코드 진행이 비슷"}, focus_dimension='progression' (실측 2026-08-15) |
+| "한로로 입춘 — 코드 진행 위주로" | kinship_curate, focus_dimension='progression' (reference 없음) |
+| "실리카겔 desert eagle 그루브 비슷한 걸로 더 깊게" | kinship_curate, depth='deep', focus_dimension='groove' |

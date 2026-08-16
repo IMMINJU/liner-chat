@@ -3,7 +3,15 @@ import { db } from '@/db/client'
 import { artists, curationTracks, curations, tracks } from '@/db/schema'
 import { getArtistTopTags, getTrackTopTags } from './lastfm'
 import { auditKinshipLeaps } from './leap'
+import { buildSeedDossier, renderDossierForJudge, renderDossierForPrompt } from './dossier'
+import { createUsageLedger, estimateLedgerUsd, type UsageLedger } from './usage'
+import {
+  judgeKinshipFit,
+  KINSHIP_JUDGE_TIMEOUT_MS,
+  type JudgeVerdict,
+} from './kinshipJudge'
 import { LOCAL_USER, ensureLocalUser } from './localUser'
+import { upsertArtistsFromTracks, upsertTracks } from './spotify/upsert'
 import type { PipelineStatsV1 } from './pipelineStats'
 import {
   CATEGORIES,
@@ -12,6 +20,7 @@ import {
   type Category,
   type KinshipResponse,
   type SeedContext,
+  type LinkDimension,
   type SupplementVerifyFailure,
   type TrackRec,
 } from './kinship'
@@ -137,6 +146,12 @@ async function resolveSeed(
 
   const fresh = await getTrack(input.track_id)
   if (!fresh) return null
+  // track_id 시드도 tracks/artists에 먼저 upsert한다. 예전엔 track_id가 디깅 버튼(이미 DB에 있는
+  // 곡)에서만 왔지만, 2026-08-16 메인 입력창의 곡 선택 목록(/api/tracks/search)이 Spotify 검색
+  // 결과의 id를 그대로 보내면서 DB에 없는 시드가 생겼다 — 큐레이션이 끝까지 다 돌고 저장에서
+  // seed_track_id FK 위반으로 실패했다(존박 "Falling", 63s·$0.18 낭비).
+  await upsertArtistsFromTracks([fresh])
+  await upsertTracks([fresh])
   return {
     trackId: fresh.id,
     name: fresh.name,
@@ -212,6 +227,17 @@ type RecWithVerified = {
   coverUrl: string | null
   sonic_link: string
   link_dimensions: string[]
+  /** LLM 자기신고 적합도(0~10). kinship 노출 선별(selectKinshipByFit)에만 쓰인다. */
+  fit: number
+  /** kinship 후보만: LLM이 매긴 명시적 순위(1=최강). 선별의 1차 키. */
+  kinshipRank: number | null
+}
+
+/** LLM 제안 1건의 처리 결과 — pipeline_stats.proposals의 원료. verifyBatch가
+ * 매 제안에 대해 하나씩 만들고, kinship 선별이 shown/surplus를 갈라 적는다. */
+type ProposalOutcome = NonNullable<PipelineStatsV1['proposals']>[number] & {
+  /** accepted 제안만: RecWithVerified와 잇는 키 (선별 후 status 갱신용) */
+  trackId?: string
 }
 
 /**
@@ -379,14 +405,37 @@ type FilterState = {
   seenIds: Set<string>
   perCategoryArtist: Map<string, Set<string>>
   overallArtistCount: Map<string, number>
+  /** 시드 발매 연도(0이면 미상 → 시간축 재분류 안 함) */
+  seedYear: number
 }
 
-function newFilterState(seedTrackId: string): FilterState {
+function newFilterState(seedTrackId: string, seedYear = 0): FilterState {
   return {
     seenIds: new Set<string>([seedTrackId]),
     perCategoryArtist: new Map(),
     overallArtistCount: new Map(),
+    seedYear,
   }
+}
+
+// 카테고리 시간축 재분류 (2026-08-16, 집행): influence는 시드보다 앞, descendant는 뒤가 정의다.
+// LLM이 시드보다 5년 먼저 나온 곡을 "후속"에 넣는 일이 실제로 있었다(#239: 2022 시드에
+// offonoff "boy" 2017). Spotify 검증 연도(canonicalize 반영)로 방향이 틀린 카테고리는
+// 시대 거리(±10년)에 따라 peer 또는 반대 방향 계보로 옮긴다. ±2년 슬랙은 원발매연도 오차·
+// 리이슈 표기 대비. 어느 쪽 연도라도 모르면 손대지 않는다. LLM의 원래 카테고리는
+// proposals[].category에 남고, 옮긴 결과는 reclassifiedTo에 남는다.
+const TEMPORAL_SLACK_YEARS = 2
+const TEMPORAL_ERA_YEARS = 10
+function reclassifyByEra(cat: Category, year: number | null, seedYear: number): Category {
+  if (!seedYear || year === null) return cat
+  const d = year - seedYear
+  // descendant는 슬랙 없이 엄격: 후보의 Spotify 연도가 시드보다 조금이라도 앞이면 원발매는 더 앞이라
+  // "후속"일 수 없다(2026-08-16 #248/#249: 2025년 시드에 2024년 곡이 ±2 슬랙으로 후속에 남았다).
+  // 슬랙은 influence 쪽에만 둔다 — 리이슈 연도로 뒤로 밀려 보이는 옛 곡을 구제하기 위한 것.
+  if (cat === 'descendant' && d < 0) return Math.abs(d) <= TEMPORAL_ERA_YEARS ? 'peer' : 'influence'
+  if (cat === 'influence' && d > TEMPORAL_SLACK_YEARS) return Math.abs(d) <= TEMPORAL_ERA_YEARS ? 'peer' : 'descendant'
+  if (cat === 'peer' && Math.abs(d) > TEMPORAL_ERA_YEARS) return d < 0 ? 'influence' : 'descendant'
+  return cat
 }
 
 // Cap concurrent Spotify verify searches. Promise.all over 7-12 recs used to
@@ -508,11 +557,16 @@ async function verifyBatch(
   failures: SupplementVerifyFailure[]
   failSamples: FailSample[]
   breakdown: VerifyBreakdown
+  /** 제안 전수의 처리 결과 (LLM 순서). accepted는 status 'shown'으로 시작하며
+   * kinship 선별이 잉여분을 'surplus'로 바꾼다. */
+  outcomes: ProposalOutcome[]
   proposed: number
   verified: number
   droppedAsDuplicate: number
   droppedByDiversity: number
   droppedByInfra: number
+  /** 시간축 재분류된 수(reclassifyByEra) */
+  temporalReclassified: number
 }> {
   const outcomes = await mapPool(
     recs,
@@ -608,8 +662,37 @@ async function verifyBatch(
   const accepted: RecWithVerified[] = []
   let droppedAsDuplicate = 0
   let droppedByDiversity = 0
+  let temporalReclassified = 0
+  // 제안 전수의 처리 결과 — LLM 순서 보존. verify 실패/infra는 여기서 확정,
+  // 통과분은 아래 dedupe/diversity 루프에서 확정된다.
+  const proposalOutcomes: ProposalOutcome[] = []
+  const baseOutcome = (t: TrackRec) => ({
+    pass,
+    category: t.category,
+    artist: t.artist,
+    track: t.track,
+    fit: t.fit,
+    ...(t.kinship_rank !== undefined ? { rank: t.kinship_rank } : {}),
+    ...(t.progression ? { progression: t.progression } : {}),
+    ...(t.shared_archetype ? { sharedArchetype: t.shared_archetype } : {}),
+  })
+  const outcomeByLlm = new Map<TrackRec, ProposalOutcome>()
+  for (const o of outcomes) {
+    let po: ProposalOutcome
+    if ('fail' in o) {
+      po = { ...baseOutcome(o.llm), status: 'verify_failed', reason: o.fail.reason }
+    } else if ('infra' in o) {
+      po = { ...baseOutcome(o.llm), status: 'infra' }
+    } else {
+      // placeholder — 아래 루프에서 shown/duplicate/diversity로 확정
+      po = { ...baseOutcome(o.llm), status: 'shown', trackId: o.v.id }
+    }
+    outcomeByLlm.set(o.llm, po)
+    proposalOutcomes.push(po)
+  }
 
   for (const r of verified) {
+    const po = outcomeByLlm.get(r.llm)
     // Chain exclusion checks EVERY credit, not just the matched one — a
     // collab whose first credit is a chain artist must not sneak back in
     // under its second credit's name. Diversity caps below stay on the
@@ -617,14 +700,21 @@ async function verifyBatch(
     const inChain = r.v.allArtistIds.some((id) => chainArtistIds.has(id))
     if (state.seenIds.has(r.v.id) || inChain) {
       droppedAsDuplicate++
+      if (po) po.status = 'duplicate'
       continue
     }
-    const cat = r.llm.category
+    const cat = reclassifyByEra(r.llm.category, r.v.year, state.seedYear)
+    if (cat !== r.llm.category) {
+      temporalReclassified++
+      if (po) po.reclassifiedTo = cat
+      console.log(`[audit] temporal: ${r.v.artistName} — ${r.v.name} (${r.v.year}) ${r.llm.category}→${cat} (seed ${state.seedYear})`)
+    }
     const artistId = r.v.artistId
     const inCat = state.perCategoryArtist.get(cat) ?? new Set<string>()
     const overall = state.overallArtistCount.get(artistId) ?? 0
     if (inCat.has(artistId) || overall >= 2) {
       droppedByDiversity++
+      if (po) po.status = 'diversity'
       continue
     }
     state.seenIds.add(r.v.id)
@@ -645,6 +735,8 @@ async function verifyBatch(
       coverUrl: r.v.coverUrl,
       sonic_link: r.llm.sonic_link,
       link_dimensions: r.llm.link_dimensions,
+      fit: r.llm.fit,
+      kinshipRank: r.llm.kinship_rank ?? null,
     })
   }
 
@@ -653,11 +745,13 @@ async function verifyBatch(
     failures,
     failSamples,
     breakdown,
+    outcomes: proposalOutcomes,
     proposed: recs.length,
     verified: verified.length,
     droppedAsDuplicate,
     droppedByDiversity,
     droppedByInfra,
+    temporalReclassified,
   }
 }
 
@@ -678,9 +772,94 @@ const SUPPLEMENT_TARGET_CATEGORIES: { category: Category; want: number }[] = [
   { category: 'influence', want: 2 },
   { category: 'descendant', want: 1 },
   { category: 'kinship', want: 2 },
+  // peer는 "얇음"(1)은 단독 트리거가 아니지만 "없음"(0)은 눈에 띄는 구멍이라 1곡은 채운다
+  // (2026-08-16: 입춘 #216/#237이 peer 0으로 나갔다). 2까지 채우는 건 아래 piggyback.
+  { category: 'peer', want: 1 },
 ]
 // peer's zod floor — used only for the piggyback top-up above.
 const PEER_FLOOR = 2
+
+// kinship 후보 풀에서 사용자에게 노출하는 최대 곡 수. Sonnet은 6~7 후보를
+// fit(0~10)과 함께 내고(lib/kinship.ts KINSHIP_POOL_MIN), 검증·중복·다양성을
+// 통과한 것 중 fit 상위 이 수만 남긴다. 노출 floor(2)는
+// SUPPLEMENT_TARGET_CATEGORIES.kinship.want가 그대로 본다.
+// 3인 이유: "강한 픽 몇 곡이 길고 약한 목록보다 낫다"는 제품 판단(docs
+// kinship-prompt 최소 개수 완화 이력)과, kinship이 핵심 카테고리라 2로 잘라
+// 발견의 폭을 좁히지 않으려는 절충.
+const KINSHIP_SHOWN_MAX = 3
+
+// 판정 콜을 시작하려면 하드캡까지 이만큼은 남아 있어야 한다. 실측 판정 p50 ≈ 9s라 12s만 남아도
+// 돌릴 수 있고, 남은 시간이 15s+4s보다 짧으면 콜 캡을 (남은 시간 - 4s)로 줄여서 돈다 — Phase B가
+// 기본 on이 되면서 보충 발동이 늘어 예전 게이트(20s)로는 판정이 자주 빠졌다(2026-08-16 #235).
+const KINSHIP_JUDGE_MIN_HEADROOM_MS = 12_000
+const KINSHIP_JUDGE_SLACK_MS = 4_000
+// weak_leap kinship 후보를 peer/descendant/influence로 재귀속시키는 판정 fit 하한.
+const KINSHIP_REHOME_MIN_FIT = 6
+
+/**
+ * kinship 후보 풀 → 노출 선별. accepted(검증+중복+다양성 통과) kinship을
+ * ① Phase B weak_leap 아님 ② **판정 fit**(별도 blind 채점 콜, lib/kinshipJudge.ts;
+ * 판정이 없거나 그 곡을 모른다고 했으면 생성 fit으로 폴백) 내림차순
+ * ③ kinship_rank 오름차순 ④ 생성 fit 내림차순으로 정렬해 상위 KINSHIP_SHOWN_MAX만
+ * 남기고, 나머지는 surplus로 뺀다.
+ *
+ * 왜 판정을 1차 키로 두나(2026-08-15 실측): 생성 콜 안의 fit·kinship_rank는
+ * 회상 순서와 거의 일치했다(rank 1,2,3 ≈ 떠오른 순서). "먼저 떠오른 대표곡"이
+ * 그대로 1위가 되는 구멍은 생성 콜 안에서는 안 닫히고, 같은 모델이라도 평가
+ * 모드(blind 채점)에서는 변별력이 생겼다. rank/fit은 판정이 실패했을 때의 폴백이자
+ * 동점 처리다. Phase B(LEAP_PHASE_B=1)로 weak_leap 판정된 픽은 잉여 후보가 있으면
+ * 뒤로 밀린다 — 약도약을 보충 콜로 메우기 전에 풀 안에서 먼저 대체하는 것.
+ * kinship 이외 카테고리는 원래 순서 그대로. 반환 recs에서 kinship은 선별 순으로
+ * 정렬돼 있어 saveCuration의 position 0이 곧 1위다.
+ */
+function selectKinshipByFit(
+  recs: RecWithVerified[],
+  weakTrackIds: Set<string>,
+  judged?: Map<string, JudgeVerdict>
+): { recs: RecWithVerified[]; shown: RecWithVerified[]; surplus: RecWithVerified[] } {
+  const others = recs.filter((r) => r.category !== 'kinship')
+  const kin = recs.filter((r) => r.category === 'kinship')
+  // 판정 fit: 판정이 있고 그 곡을 안다고 했을 때만(null = 미판정/모름). 미판정 곡은
+  // 생성 fit으로 *대체*하지 않고 판정된 곡 뒤의 별도 티어로 둔다 — 생성 fit(자기신고,
+  // 7~9에 몰림)과 판정 fit(더 엄격)은 척도가 달라 섞으면 "모르는 곡일수록 위로" 가는
+  // 역인센티브가 생긴다(2026-08-16 각도3 S1; DB에선 아직 0회 도달).
+  const score = (r: RecWithVerified): number | null => {
+    const v = judged?.get(r.trackId)
+    return v && v.known ? v.fit : null
+  }
+  const ranked = [...kin].sort((a, b) => {
+    const wa = weakTrackIds.has(a.trackId) ? 1 : 0
+    const wb = weakTrackIds.has(b.trackId) ? 1 : 0
+    if (wa !== wb) return wa - wb
+    if (judged) {
+      const sa = score(a)
+      const sb = score(b)
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa
+      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1
+      // 판정 fit 동점: 시드 원형을 더 많이 공유하는 곡 먼저(2026-08-16 — "조건을 더 많이 만족하는 곡이 좋다").
+      const ca = judged.get(a.trackId)?.sharedCount ?? -1
+      const cb = judged.get(b.trackId)?.sharedCount ?? -1
+      if (ca !== cb) return cb - ca
+    }
+    const ra = a.kinshipRank ?? Number.POSITIVE_INFINITY
+    const rb = b.kinshipRank ?? Number.POSITIVE_INFINITY
+    if (ra !== rb) return ra - rb
+    return b.fit - a.fit
+  })
+  // 노출 소프트 플로어(2026-08-16 #241): 판정 fit ≤4는 판정 기준상 "이름 붙일 원형이 없는 정조 픽"이다.
+  // 그런 곡은 상위 후보가 2곡 이상 남을 때만 뺀다 — "강한 픽 몇 곡이 길고 약한 목록보다 낫다"(CLAUDE.md)
+  // 이지, 칸을 비우는 게 목적은 아니다. 미판정 곡은 건드리지 않는다.
+  const strong = ranked.filter((r) => {
+    const s = score(r)
+    return s === null || s >= KINSHIP_JUDGE_MIN_FIT_SHOWN
+  })
+  const pool = strong.length >= 2 ? strong : ranked
+  const shown = pool.slice(0, KINSHIP_SHOWN_MAX)
+  const shownIds = new Set(shown.map((r) => r.trackId))
+  const surplus = ranked.filter((r) => !shownIds.has(r.trackId))
+  return { recs: [...others, ...shown], shown, surplus }
+}
+const KINSHIP_JUDGE_MIN_FIT_SHOWN = 5
 
 /**
  * Run first-pass verify, then — if a high-value category came back empty —
@@ -694,14 +873,7 @@ const PEER_FLOOR = 2
 // curation missing one category beats a timeout that loses everything.
 const SUPPLEMENT_MIN_HEADROOM_MS = 38_000
 
-async function verifyAndFilter(
-  llm: KinshipResponse,
-  ctx: SeedContext,
-  seedTrackId: string,
-  chainArtistIds: Set<string>,
-  deadlineMs: number,
-  signal?: AbortSignal
-): Promise<{
+type VerifyAndFilterResult = {
   recs: RecWithVerified[]
   proposedByLLM: number
   verifiedOnSpotify: number
@@ -718,6 +890,11 @@ async function verifyAndFilter(
      * runCurationInner의 최종 recs 단계에서 돌므로 여기 없음). */
     leap?: PipelineStatsV1['leap']
     phaseB?: PipelineStatsV1['phaseB']
+    /** 시간축 재분류(reclassifyByEra) 건수 — categoryTemporalAudit.reclassified로 저장 */
+    temporalReclassified?: number
+    /** 제안 전수 처리 결과 + kinship 풀 선별 요약 (wrapper가 채움) */
+    proposals?: PipelineStatsV1['proposals']
+    kinshipPool?: PipelineStatsV1['kinshipPool']
   }
   /** verifyAndFilter 내부 단계 분해 — timings의 optional 키로 저장된다. */
   timingBreakdown: {
@@ -725,8 +902,190 @@ async function verifyAndFilter(
     supplementSonnet?: number
     supplementVerify?: number
   }
-}> {
-  const state = newFilterState(seedTrackId)
+}
+
+/**
+ * verify → (보충) → kinship 풀 선별. core가 검증·보충까지 끝낸 accepted 전량을
+ * 돌려주면 여기서 kinship을 fit 순으로 KINSHIP_SHOWN_MAX곡만 남기고, 제안 전수의
+ * 처리 결과(proposals)와 풀 요약(kinshipPool)을 pipeline_stats 재료로 붙인다.
+ * 보충 deficit 판단은 선별 *이전*의 accepted 기준(core 내부) — 풀이 노출 floor(2)
+ * 아래로 떨어졌을 때만 보충 콜이 나간다.
+ */
+async function verifyAndFilter(
+  llm: KinshipResponse,
+  ctx: SeedContext,
+  seedTrackId: string,
+  chainArtistIds: Set<string>,
+  deadlineMs: number,
+  signal?: AbortSignal,
+  ledger?: UsageLedger
+): Promise<VerifyAndFilterResult> {
+  const core = await verifyAndFilterCore(
+    llm,
+    ctx,
+    seedTrackId,
+    chainArtistIds,
+    deadlineMs,
+    signal,
+    ledger
+  )
+  const { outcomes, weakTrackIds, ...rest } = core
+
+  // 판정 콜: 후보가 2곡 이상이면 돈다(순서를 정할 게 있으면 — 예전엔 노출 상한(3)을
+  // 넘을 때만 돌아, 정확히 3곡이면 회상 순서 그대로 나갔다: 2026-08-16 각도3 S6).
+  // 헤드룸이 남아 있을 때만. best-effort — 실패하면 rank/fit로 폴백하고 status만 남긴다.
+  const kinAccepted = rest.recs.filter((r) => r.category === 'kinship')
+  let judged: Map<string, JudgeVerdict> | undefined
+  let judge: NonNullable<PipelineStatsV1['kinshipPool']>['judge']
+  if (kinAccepted.length < 2) {
+    judge = { status: 'not_needed', ms: 0 }
+  } else if (process.env.KINSHIP_JUDGE === '0') {
+    // A/B용 스위치(벤치): 판정 없이 rank/생성 fit로만 선별. 프로덕션 기본은 판정 on.
+    judge = { status: 'disabled', ms: 0 }
+  } else {
+    const remaining = deadlineMs - Date.now()
+    if (signal?.aborted || remaining < KINSHIP_JUDGE_MIN_HEADROOM_MS) {
+      judge = { status: 'skipped', ms: 0 }
+      console.log(
+        `[judge] skipped — ${signal?.aborted ? 'aborted' : `only ${remaining}ms left`}`
+      )
+    } else {
+      const res = await judgeKinshipFit({
+        ctx,
+        ledger,
+        timeoutMs: Math.min(KINSHIP_JUDGE_TIMEOUT_MS, remaining - KINSHIP_JUDGE_SLACK_MS),
+        candidates: kinAccepted.map((r) => ({
+          id: r.trackId,
+          artist: r.artistName,
+          track: r.trackName,
+          album: r.album,
+          year: r.year,
+        })),
+        signal,
+      })
+      if (res.status === 'ok') {
+        judged = res.verdicts
+        judge = { status: 'ok', ms: res.ms, coverage: res.coverage }
+      } else {
+        judge = { status: res.status, ms: res.ms }
+      }
+    }
+  }
+
+  const sel = selectKinshipByFit(rest.recs, weakTrackIds, judged)
+  // 재귀속(Phase B1, 2026-08-16 #241): 시드와 같은 장르·같은 시대라 kinship에서 뒤로 밀린(weak_leap)
+  // 후보가 판정 fit ≥6이면 "kinship이 아닌 것"이지 "나쁜 곡"이 아니다 — GIVĒON "Heartbreak
+  // Anniversary"(판정 9, 공유 원형 4)가 surplus로 버려지고 판정 4짜리 정조 픽이 노출됐다. 그런 곡은
+  // 발매 연도 방향대로 descendant(+3년 이상)/influence(-3년 이하)/peer로 옮겨 노출한다.
+  // 카테고리는 바뀌지만 sonic_link 본문은 그대로(원형 공유 서술이라 어느 칸에서도 읽힌다).
+  const rehomed: RecWithVerified[] = []
+  const rehomedTo = new Map<string, Category>()
+  for (const r of sel.surplus) {
+    if (!weakTrackIds.has(r.trackId)) continue
+    const v = judged?.get(r.trackId)
+    if (!v || !v.known || v.fit < KINSHIP_REHOME_MIN_FIT) continue
+    const seedYear = ctx.track.year
+    const d = r.year !== null && seedYear > 0 ? r.year - seedYear : 0
+    const target: Category = d >= 3 ? 'descendant' : d <= -3 ? 'influence' : 'peer'
+    rehomed.push({ ...r, category: target })
+    rehomedTo.set(r.trackId, target)
+  }
+  if (rehomed.length > 0) {
+    sel.recs.push(...rehomed)
+    sel.surplus = sel.surplus.filter((r) => !rehomedTo.has(r.trackId))
+    console.log(`[curate] rehomed ${rehomed.length} weak-leap kinship pick(s): ${rehomed.map((r) => `${r.artistName} — ${r.trackName} → ${r.category}`).join(' | ')}`)
+  }
+  const surplusIds = new Set(sel.surplus.map((r) => r.trackId))
+  for (const o of outcomes) {
+    // 'shown'(수락)인 것만 surplus로 뒤집는다 — duplicate/diversity로 확정된 제안도
+    // trackId를 갖고 있어 예전엔 같은 곡의 첫 제안이 surplus로 밀리면 덩달아
+    // surplus로 덮였다(2026-08-16 각도3 S7).
+    if (o.trackId && o.status === 'shown' && surplusIds.has(o.trackId)) o.status = 'surplus'
+    if (o.trackId && rehomedTo.has(o.trackId)) o.reclassifiedTo = rehomedTo.get(o.trackId)
+  }
+  const kinProposed = outcomes.filter((o) => o.category === 'kinship').length
+  const kinWithProgression = outcomes.filter((o) => o.category === 'kinship' && !!o.progression).length
+  const kinshipPool: PipelineStatsV1['kinshipPool'] = {
+    proposed: kinProposed,
+    // 규칙 ②(dossier 장치가 있으면 후보 ≥2곡이 그 장치를 쓰고 progression을 적는다) 관측용
+    withProgression: kinWithProgression,
+    dossierDevice: !!ctx.dossier && /장치:/.test(ctx.dossier),
+    verified: sel.shown.length + sel.surplus.length + rehomed.length,
+    ...(rehomed.length ? { rehomed: rehomed.length } : {}),
+    shown: sel.shown.length,
+    surplus: sel.surplus.length,
+    fitShown: sel.shown.map((r) => r.fit),
+    fitSurplus: sel.surplus.map((r) => r.fit),
+    ...(judge
+      ? {
+          judge: {
+            ...judge,
+            ...(judged
+              ? {
+                  fitJudgeShown: sel.shown.map((r) => {
+                    const v = judged.get(r.trackId)
+                    return v && v.known ? v.fit : null
+                  }),
+                  fitJudgeSurplus: sel.surplus.map((r) => {
+                    const v = judged.get(r.trackId)
+                    return v && v.known ? v.fit : null
+                  }),
+                }
+              : {}),
+          },
+        }
+      : {}),
+  }
+  if (sel.surplus.length > 0) {
+    console.log(
+      `[curate] kinship pool: ${kinProposed} proposed → ${kinshipPool.verified} verified → ${sel.shown.length} shown (gen fit ${kinshipPool.fitShown.join('/')}${kinshipPool.judge?.fitJudgeShown ? ` / judge ${kinshipPool.judge.fitJudgeShown.map((x) => x ?? '?').join('/')}` : ''}), surplus gen fit ${kinshipPool.fitSurplus.join('/')}${kinshipPool.judge?.fitJudgeSurplus ? ` / judge ${kinshipPool.judge.fitJudgeSurplus.map((x) => x ?? '?').join('/')}` : ''}`
+    )
+  }
+  // 저장용 proposals: trackId(내부 링크 키)는 뺀다. 40캡 — 1차 최대 15 + 보충
+  // 최대 ~7이라 캡에 걸릴 일은 없지만 jsonb 크기 상한을 명시해 둔다.
+  const proposals: PipelineStatsV1['proposals'] = outcomes.slice(0, 40).map((o) => ({
+    pass: o.pass,
+    category: o.category,
+    artist: o.artist,
+    track: o.track,
+    ...(o.fit !== undefined ? { fit: o.fit } : {}),
+    ...(o.rank !== undefined ? { rank: o.rank } : {}),
+    ...(o.progression ? { progression: o.progression } : {}),
+    ...(o.sharedArchetype ? { sharedArchetype: o.sharedArchetype } : {}),
+    ...(() => {
+      const v = o.trackId ? judged?.get(o.trackId) : undefined
+      if (!v || !v.known) return {}
+      return {
+        fitJudge: v.fit,
+        ...(v.archetype ? { archetypeJudge: v.archetype } : {}),
+        ...(v.sharedCount !== undefined ? { sharedCountJudge: v.sharedCount } : {}),
+      }
+    })(),
+    status: o.status,
+    ...(o.reason ? { reason: o.reason } : {}),
+  }))
+  return {
+    ...rest,
+    recs: sel.recs,
+    pipeline: { ...rest.pipeline, proposals, kinshipPool },
+  }
+}
+
+async function verifyAndFilterCore(
+  llm: KinshipResponse,
+  ctx: SeedContext,
+  seedTrackId: string,
+  chainArtistIds: Set<string>,
+  deadlineMs: number,
+  signal?: AbortSignal,
+  ledger?: UsageLedger
+): Promise<
+  VerifyAndFilterResult & {
+    outcomes: ProposalOutcome[]
+    weakTrackIds: Set<string>
+  }
+> {
+  const state = newFilterState(seedTrackId, ctx.track.year)
   const tFirst = Date.now()
   const first = await verifyBatch(
     llm.tracks,
@@ -742,6 +1101,7 @@ async function verifyAndFilter(
     supplementVerify?: number
   } = { verifyFirst: Date.now() - tFirst }
   const failSamplesAll: FailSample[] = [...first.failSamples]
+  const outcomesAll: ProposalOutcome[] = [...first.outcomes]
   const recs = [...first.accepted]
   const stats = {
     proposedByLLM: first.proposed,
@@ -755,7 +1115,9 @@ async function verifyAndFilter(
   const breakdown = first.breakdown
   let firstPassLeap: PipelineStatsV1['leap']
   let phaseB: PipelineStatsV1['phaseB']
+  let temporalReclassified = first.temporalReclassified
   const mkPipeline = (supplement: PipelineStatsV1['supplement']) => ({
+    temporalReclassified,
     verify: {
       proposed: stats.proposedByLLM,
       verified: stats.verifiedOnSpotify,
@@ -830,6 +1192,8 @@ async function verifyAndFilter(
       ...stats,
       pipeline: mkPipeline({ attempted: false, skippedReason: 'no_deficit' }),
       timingBreakdown,
+      outcomes: outcomesAll,
+      weakTrackIds,
     }
   }
 
@@ -839,7 +1203,10 @@ async function verifyAndFilter(
   // 1600 in kinship.ts to fit the worst case).
   const peerShort = PEER_FLOOR - countByCat('peer')
   if (peerShort > 0) {
-    deficits.push({ category: 'peer', want: peerShort })
+    // peer 0이면 위 표에서 이미 want 1로 들어와 있다 — 중복 항목 대신 2까지로 올린다.
+    const existing = deficits.find((d) => d.category === 'peer')
+    if (existing) existing.want = Math.max(existing.want, peerShort)
+    else deficits.push({ category: 'peer', want: peerShort })
   }
 
   const deficitLabel = deficits
@@ -861,6 +1228,8 @@ async function verifyAndFilter(
         deficits,
       }),
       timingBreakdown,
+      outcomes: outcomesAll,
+      weakTrackIds,
     }
   }
   console.log(`[curate] verify-gap: ${deficitLabel} under floor — supplementing`)
@@ -868,13 +1237,32 @@ async function verifyAndFilter(
   // 과잉 요청: 보충분도 verify에서 깎이므로 결핍보다 1곡 여유(상한 3)를
   // 요청한다. floor/게이트/라벨 판단은 원 deficits, 프롬프트·stats.requested만
   // 이 값 — 분리하지 않으면 결핍 규모 분석이 부푼다.
-  const requested = deficits.map((d) => ({
-    category: d.category,
-    want: Math.min(d.want + 1, 3),
-  }))
+  // 총 요청량 상한 5곡: 2026-08-16 실측에서 8곡(3+2+3) 요청 시 보충 응답이 max_tokens(1600)에
+  // 절단돼 outcome=failed·added=0으로 끝났다(#205/#215/#221/#226/#235 — 25~26s 뒤 빈손). 곡당
+  // 출력이 fit/rank/progression/원형까지 ~250tok라 8곡은 안 들어간다. 우선순위(kinship >
+  // influence > descendant > peer)로 결핍부터 채우고 남는 자리에 여유분 1을 준다.
+  const PRIORITY: Category[] = ['kinship', 'influence', 'descendant', 'peer']
+  const SUPPLEMENT_MAX_TRACKS = 5
+  const ordered = [...deficits].sort((a, b) => PRIORITY.indexOf(a.category) - PRIORITY.indexOf(b.category))
+  let budget = SUPPLEMENT_MAX_TRACKS
+  const requested: { category: Category; want: number }[] = []
+  for (const d of ordered) {
+    const want = Math.min(d.want, budget)
+    if (want <= 0) continue
+    requested.push({ category: d.category, want })
+    budget -= want
+  }
+  for (const r of requested) {
+    if (budget <= 0) break
+    if (r.want < 3) {
+      r.want += 1
+      budget -= 1
+    }
+  }
 
   const tSup = Date.now()
   const supplement = await supplementKinship({
+    ledger,
     ctx,
     deficits: requested,
     avoid: llm.tracks.map((t) => ({ artist: t.artist, track: t.track })),
@@ -899,6 +1287,8 @@ async function verifyAndFilter(
         rawReturned: supplement.rawReturned,
       }),
       timingBreakdown,
+      outcomes: outcomesAll,
+      weakTrackIds,
     }
   }
 
@@ -913,12 +1303,14 @@ async function verifyAndFilter(
   )
   timingBreakdown.supplementVerify = Date.now() - tSupVerify
   failSamplesAll.push(...second.failSamples)
+  outcomesAll.push(...second.outcomes)
   recs.push(...second.accepted)
   stats.proposedByLLM += second.proposed
   stats.verifiedOnSpotify += second.verified
   stats.droppedAsDuplicate += second.droppedAsDuplicate
   stats.droppedByDiversity += second.droppedByDiversity
   stats.droppedByInfra += second.droppedByInfra
+  temporalReclassified += second.temporalReclassified
   stats.supplemented = second.accepted.length > 0
   mergeVerifyBreakdown(breakdown, second.breakdown)
 
@@ -934,6 +1326,8 @@ async function verifyAndFilter(
       rawReturned: supplement.rawReturned,
     }),
     timingBreakdown,
+    outcomes: outcomesAll,
+    weakTrackIds,
   }
 }
 
@@ -1009,17 +1403,21 @@ const RUN_CURATION_HARD_CAP_MS = 100_000
 const LEAP_AUDIT_TIMEOUT_MS = 5_000
 const LEAP_AUDIT_MIN_HEADROOM_MS = 8_000
 
-// leap Phase B(B0): default-off. LEAP_PHASE_B=1이면 감사가 1차 verify 직후로
-// 이동하고, weak_leap 픽이 kinship floor 계산에서만 제외된다(카테고리 무변경 —
-// 비파괴. peer 재분류는 B1로 보류). 보충이 추가한 kinship 픽은 미감사
-// (pipeline_stats.phaseB.supplementAudited=false로 명시 기록). 캘리브레이션
-// 리포트로 카나리아를 확인하기 전에는 켜지 말 것 (docs §7.5).
+// leap Phase B(B0): **2026-08-16부터 기본 on** (LEAP_PHASE_B=0으로만 끈다). 감사가 1차
+// verify 직후로 이동하고, weak_leap(시드와 장르 겹침 + 연도 차 10년 미만) 픽이
+// kinship 선별에서 뒤로 밀리고 floor 계산에서 제외된다(카테고리 무변경 — 비파괴.
+// peer 재분류는 B1로 보류). 보충이 추가한 kinship 픽은 미감사
+// (pipeline_stats.phaseB.supplementAudited=false로 명시 기록).
+// 왜 기본 on: "같은 장르·같은 시대 후보는 kinship이 아니다"를 프롬프트 권고가 아니라
+// Spotify 장르·Last.fm 태그·연도로 결정적으로 집행하기 위해(사용자 요청 ①). 감사가
+// unknown(재료 부족)이면 집행하지 않는다.
 // 함수인 이유: 모듈 상수로 두면 스크립트(러너)의 정적 import가 호이스팅되어
 // process.loadEnvFile('.env.local')보다 먼저 평가되고, .env.local의
 // LEAP_PHASE_B가 영영 무시된다.
-const isLeapPhaseBEnabled = () => process.env.LEAP_PHASE_B === '1'
-// B0 감사(≤5s)가 보충 헤드룸(38s)과 직렬이 되므로 합산 게이트.
-const PHASE_B_AUDIT_MIN_HEADROOM_MS = 43_000
+const isLeapPhaseBEnabled = () => process.env.LEAP_PHASE_B !== '0'
+// 감사(≤5s) 자체의 게이트. 예전엔 보충 헤드룸(38s)까지 합산해 43s였는데 그러면 Sonnet이
+// 조금만 늦어도 감사가 통째로 빠져 집행이 안 됐다. 보충은 자기 게이트를 따로 본다.
+const PHASE_B_AUDIT_MIN_HEADROOM_MS = LEAP_AUDIT_TIMEOUT_MS + LEAP_AUDIT_MIN_HEADROOM_MS
 
 /**
  * Shared leap-audit wrapper: Phase A(플래그 off — 최종 recs 대상)와 B0(플래그
@@ -1088,6 +1486,10 @@ export async function runCuration(args: {
   parentCurationId?: number | null
   /** 사용자가 명시적으로 조향한 깊이 (intent.depth). 부재 → mixed 유지. */
   depth?: 'mainstream' | 'balanced' | 'deep'
+  /** 사용자가 지목한 참조 곡 (intent.reference). */
+  reference?: { artist?: string; track: string; note?: string }
+  /** 사용자가 지목한 연결 축 (intent.focus_dimension). */
+  focus?: LinkDimension
 }): Promise<CurateResult> {
   const start = Date.now()
   // The race alone never *cancelled* anything: after the cap resolved
@@ -1123,10 +1525,14 @@ async function runCurationInner(
     seed: CurationSeedInput
     parentCurationId?: number | null
     depth?: 'mainstream' | 'balanced' | 'deep'
+    reference?: { artist?: string; track: string; note?: string }
+    focus?: LinkDimension
   },
   t0: number,
   signal: AbortSignal
 ): Promise<CurateResult> {
+  // 이 큐레이션의 LLM 사용량 원장 — 단계별 토큰·검색 수를 모아 pipeline_stats.usage로.
+  const ledger = createUsageLedger()
   // Capture each phase's duration so the TOTAL line can print a single
   // breakdown (seed/ctx/sonnet/verify/save) — the fastest way to read, in
   // production logs, exactly which phase dominates a slow curation. Sonnet is
@@ -1154,7 +1560,10 @@ async function runCurationInner(
     }
 
     const tCtx = Date.now()
-    const [ctx, chainCtx] = await Promise.all([
+    // 시드 dossier(웹 검색, Haiku)는 컨텍스트 빌드·체인 조회와 병렬 — 15s 캡,
+    // best-effort. Sonnet 콜 앞이라 wall-clock에 더해지므로 캡을 넘긴 dossier는
+    // 버린다(docs/seed-dossier.md).
+    const [ctx, chainCtx, dossierRes] = await Promise.all([
       buildSeedContext(seed),
       args.parentCurationId
         ? collectChainContext(args.parentCurationId)
@@ -1165,7 +1574,66 @@ async function runCurationInner(
             chainAxisHint: null as string | null,
             ancestorIds: [] as number[],
           }),
+      buildSeedDossier({
+        seed: {
+          trackId: seed.trackId,
+          name: seed.name,
+          artist: seed.artistName,
+          album: seed.album,
+          year: seed.year,
+        },
+        signal,
+        ledger,
+      }),
     ])
+    let dossierStats: PipelineStatsV1['dossier']
+    if (dossierRes.status === 'ok') {
+      ctx.dossier = renderDossierForPrompt(dossierRes.dossier)
+      ctx.dossierJudge = renderDossierForJudge(dossierRes.dossier)
+      const d = dossierRes.dossier
+      dossierStats = {
+        status: 'ok',
+        ms: d.ms,
+        searches: d.searches,
+        cached: dossierRes.cached,
+        chords: d.chords
+          ? {
+              raw: d.chords.raw,
+              key: d.chords.key ?? null,
+              roman: d.chords.roman ?? null,
+              device: d.chords.device ?? null,
+              confidence: d.chords.confidence ?? null,
+            }
+          : null,
+        ...(d.tempo ? { tempo: { bpm: d.tempo.bpm ?? null, meter: d.tempo.meter ?? null, feel: d.tempo.feel ?? null } } : {}),
+        facts: d.facts.length,
+        // 사실 본문(200자 캡)도 남긴다 — 벤치가 "정답명이 프롬프트에 어떤 형태로든
+        // 있었나"(누출)를 사후 산출하려면 개수만으론 부족하다(2026-08-16 codex R2).
+        factTexts: d.facts.slice(0, 4).map((f) => (f.text.length > 200 ? `${f.text.slice(0, 199)}…` : f.text)),
+        similar: d.similarClaimed.map((x) => `${x.artist} — ${x.track}`),
+        ...(d.sameDeviceSongs.length ? { sameDeviceSongs: d.sameDeviceSongs } : {}),
+        sources: d.sources.slice(0, 8),
+      }
+    } else if (dossierRes.status === 'disabled') {
+      dossierStats = undefined
+    } else {
+      dossierStats = {
+        status: dossierRes.status,
+        ms: dossierRes.status === 'empty' || dossierRes.status === 'timeout' || dossierRes.status === 'failed' ? dossierRes.ms : 0,
+        searches: dossierRes.status === 'empty' ? dossierRes.searches : 0,
+        cached: false,
+        chords: null,
+        facts: 0,
+        similar: [],
+        sources: [],
+      }
+    }
+    // 사용자가 지목한 참조 곡/축 — kinship 후보 강제 포함 + 우선 축.
+    if (args.reference) {
+      ctx.reference = { ...args.reference, ...(args.focus ? { focus: args.focus } : {}) }
+    } else if (args.focus) {
+      ctx.focusDimension = args.focus
+    }
     // Chain artists go into the prompt as a hard avoid-list (they'd be
     // dropped in verify anyway — don't let Sonnet waste slots on them).
     if (chainCtx.chainArtistNames.length > 0) {
@@ -1202,8 +1670,11 @@ async function runCurationInner(
     let llm: KinshipResponse
     const tLlm = Date.now()
     try {
-      llm = await recommendKinship(ctx, t0 + RUN_CURATION_HARD_CAP_MS, signal)
+      llm = await recommendKinship(ctx, t0 + RUN_CURATION_HARD_CAP_MS, signal, ledger)
       lap('recommendKinship (Sonnet)', tLlm)
+      // 1차 콜이 명명한 시드 원형 — 보충 콜과 kinship 판정 콜이 같은 기준을 쓴다.
+      ctx.seedArchetypes = llm.seed_archetypes
+      console.log(`[curate] seed archetypes: ${llm.seed_archetypes.join(' / ')}`)
     } catch (err) {
       lap('recommendKinship FAILED', tLlm)
       return {
@@ -1222,7 +1693,8 @@ async function runCurationInner(
       seed.trackId,
       chainCtx.chainArtistIds,
       t0 + RUN_CURATION_HARD_CAP_MS,
-      signal
+      signal,
+      ledger
     )
     lap('verifyAndFilter', tVerify)
     if (supplemented) console.log('[curate] supplement added tracks')
@@ -1294,7 +1766,7 @@ async function runCurationInner(
           t.peerOutOfEra++
         }
       }
-      temporalAudit = t
+      temporalAudit = { ...t, reclassified: pipeline.temporalReclassified ?? 0 }
       const flagged =
         t.influenceAfterSeed + t.descendantBeforeSeed + t.peerOutOfEra
       if (flagged > 0) {
@@ -1314,12 +1786,22 @@ async function runCurationInner(
       ...(leapStats ? { leap: leapStats } : {}),
       ...(temporalAudit ? { categoryTemporalAudit: temporalAudit } : {}),
       ...(pipeline.phaseB ? { phaseB: pipeline.phaseB } : {}),
+      ...(pipeline.proposals ? { proposals: pipeline.proposals } : {}),
+      ...(pipeline.kinshipPool ? { kinshipPool: pipeline.kinshipPool } : {}),
+      ...(dossierStats ? { dossier: dossierStats } : {}),
+      seedArchetypes: llm.seed_archetypes,
+      usage: { ...ledger.entries, estUsd: estimateLedgerUsd(ledger.entries) },
+      ...(args.reference || args.focus
+        ? { steering: { ...(args.reference ? { reference: args.reference } : {}), ...(args.focus ? { focus: args.focus } : {}) } }
+        : {}),
       timings: {
         seed: dur['resolveSeed'] ?? 0,
         ctx: dur['buildSeedContext+chain (parallel)'] ?? 0,
         sonnet: dur['recommendKinship (Sonnet)'] ?? 0,
         verify: dur['verifyAndFilter'] ?? 0,
         ...timingBreakdown,
+        ...(dossierStats ? { dossier: dossierStats.ms } : {}),
+        ...(pipeline.kinshipPool?.judge ? { judge: pipeline.kinshipPool.judge.ms } : {}),
       },
     }
 

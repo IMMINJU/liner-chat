@@ -14,7 +14,7 @@ Spotify의 디스커버 위클리/Radio/Recommendations API는 **협업필터링
 - Sex Pistols "God Save the Queen" → The Beatles "Birthday" (White Album, 1968)
 - The Doors "L.A. Woman" → Dire Straits "Sultans of Swing" → Bob Dylan "Things Have Changed"
 
-위 사슬들의 공통점: **장르·시대·국적이 다르지만 음악적 정체성(보컬 톤·내러티브·텍스처·그루브)이 통한다.** 협업필터링이 절대 못 잡는 연결이고, **LLM의 음악적 추론이 본질적으로 필요한 영역**이다.
+위 사슬들의 공통점: **장르·시대·국적이 다르지만 이름 붙일 수 있는 원형(후커 부기 셔플, 토킹 블루스 창법, IV→iv 차용 같은 그루브 원형·발성 모드·화성 장치)을 공유한다** — 무드가 정반대인 쌍도 있다(2026-08-15). 협업필터링이 절대 못 잡는 연결이고, **LLM의 음악적 추론이 본질적으로 필요한 영역**이다.
 
 ## 두 모드
 

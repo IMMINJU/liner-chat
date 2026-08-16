@@ -1,4 +1,5 @@
-import type { Category } from './kinship'
+import type { Category, LinkDimension } from './kinship'
+import type { UsageLedgerEntries } from './usage'
 import type { LeapVerdict } from './leap'
 import type { VerifyFailReason } from './spotify/catalog'
 
@@ -97,6 +98,8 @@ export type PipelineStatsV1 = {
     descendantBeforeSeed: number
     peerOutOfEra: number
     skippedUnknownYear: number
+    /** 2026-08-16부터 verify 직후 reclassifyByEra로 실제 옮긴 수(집행). 위 세 카운트는 집행 뒤 잔여(0이 정상). */
+    reclassified?: number
   }
   /** leap Phase B(B0, LEAP_PHASE_B=1일 때만): 집행 흔적. weak_leap 픽은
    * 카테고리를 바꾸지 않고 kinship floor 계산에서만 제외된다(비파괴).
@@ -105,6 +108,114 @@ export type PipelineStatsV1 = {
   phaseB?: {
     weakExcluded: number
     supplementAudited: false
+  }
+  /** LLM 제안 전수 + 처리 결과 (1차+보충, 40캡). "제안 자체가 있었나 / 어느
+   * 단계에서 잘렸나"를 사후에 답하기 위함 — failSamples(12캡)만으론 수락분과
+   * 중복/다양성 드랍의 곡명이 안 남아 2026-08-15 조사에서 코드 정독으로 대신했다.
+   * status: shown=사용자에게 노출, surplus=검증 통과했지만 kinship fit 선별에서
+   * 밀림, verify_failed=매치 규칙 탈락(reason), duplicate=시드/중복/체인,
+   * diversity=아티스트 캡, infra=429/5xx/타임아웃. optional-additive — v 유지. */
+  proposals?: {
+    pass: 'first' | 'supplement'
+    category: Category
+    artist: string
+    track: string
+    fit?: number
+    /** kinship 후보만: LLM 명시 순위(1=최강). 배열 순서(=회상 순서)와 비교하면
+     * "먼저 떠오른 곡이 그대로 1위인가"를 볼 수 있다. */
+    rank?: number
+    /** kinship 후보만: 별도 blind 판정 콜(lib/kinshipJudge.ts)의 fit. 판정이
+     * 없거나 그 곡을 모른다고 했으면 생략. 생성 fit(fit)과 나란히 두면 생성-평가
+     * 괴리(회상 순서 편향)를 곡 단위로 볼 수 있다. */
+    fitJudge?: number
+    /** LLM이 확신해 적은 후보 곡의 진행(로마숫자). dossier 장치와 대조용. */
+    progression?: string
+    /** kinship 후보: 생성 콜이 적은 "공유 원형"(seed_archetypes 중 하나). */
+    sharedArchetype?: string
+    /** kinship 후보: 판정 콜이 본 공유 원형 전부(" / " 구분, "없음" 포함). 생성/판정 불일치 관측용. */
+    archetypeJudge?: string
+    /** kinship 후보: 판정 콜이 센 공유 원형 개수(장르-정의적 제외). 판정 fit 동점 시 선별 tie-break. */
+    sharedCountJudge?: number
+    status:
+      | 'shown'
+      | 'surplus'
+      | 'verify_failed'
+      | 'duplicate'
+      | 'diversity'
+      | 'infra'
+    reason?: VerifyFailReason
+    /** 시간축 재분류(2026-08-16): LLM 카테고리(category)가 시드 연도와 방향이 틀려 옮긴 최종 카테고리 */
+    reclassifiedTo?: Category
+  }[]
+  /** kinship 후보 풀 선별 요약 (lib/curator.ts selectKinshipByFit):
+   * proposed(LLM 후보 수) → verified(검증+중복/다양성 통과) → shown(fit 상위 노출).
+   * fitShown/fitSurplus는 노출/잉여 각각의 fit 목록 — "선별이 실제로 점수 차이를
+   * 만들었나"(shown 평균 > surplus 평균)를 캘리브레이션 리포트가 본다. */
+  kinshipPool?: {
+    proposed: number
+    /** kinship 후보 중 progression(로마숫자)을 적은 수 — dossier 장치가 있을 때 ≥2가 규칙(2026-08-16 ②) */
+    withProgression?: number
+    /** 이 큐레이션의 dossier에 화성 장치가 있었나(규칙 ②의 전제) */
+    dossierDevice?: boolean
+    /** weak_leap(같은 장르·시대)인데 판정 fit ≥6이라 peer/descendant/influence로 재귀속시켜 노출한 수(2026-08-16 B1) */
+    rehomed?: number
+    verified: number
+    shown: number
+    surplus: number
+    /** 생성 콜의 자기신고 fit (노출/잉여) */
+    fitShown: number[]
+    fitSurplus: number[]
+    /** 판정 콜(선별 1차 키). 후보가 노출 상한 이하라 선별할 게 없으면 필드 생략.
+     * skipped=헤드룸 부족/abort, timeout/failed=콜 실패 → rank/fit 폴백.
+     * fitJudge*는 status ok일 때만, null=판정이 "모르는 곡"이라 보류한 자리. */
+    judge?: {
+      /** not_needed = 검증 통과 kinship이 2곡 미만이라 순서를 정할 게 없음(2026-08-16부터
+       * 기록 — 예전엔 필드 생략이라 "안 돌았다"와 "돌 필요 없었다"를 구분 못 했다).
+       * 판정은 후보 ≥2면 돈다(예전엔 노출 상한 3 초과일 때만). */
+      status: 'ok' | 'not_needed' | 'disabled' | 'skipped' | 'timeout' | 'failed'
+      ms: number
+      /** status ok: 후보 중 판정을 돌려받은 비율(0.6 미만이면 판정 전체 폐기 → failed) */
+      coverage?: number
+      fitJudgeShown?: (number | null)[]
+      fitJudgeSurplus?: (number | null)[]
+    }
+  }
+  /** 1차 생성 콜이 명명한 시드 원형(그루브 원형/보컬 발성 모드/화성 장치/구조적
+   * 사건/텍스처). kinship 후보는 이 중 하나를 공유해야 한다(프롬프트 4항, 2026-08-15).
+   * 원형 명명 품질(아무 곡에나 붙는 말인지)은 scripts/bench-archetype.ts로 본다. */
+  seedArchetypes?: string[]
+  /** 시드 dossier(lib/dossier.ts, SEED_DOSSIER!=0일 때만 존재): 웹 검색으로 모은
+   * 코드/키/로마숫자·장치(harmony.ts 계산)와 외부 사실 수, 평론 비교곡, 출처.
+   * status ok 외(empty/timeout/failed)는 dossier 없이 진행된 큐레이션. */
+  dossier?: {
+    status: 'ok' | 'empty' | 'timeout' | 'failed'
+    ms: number
+    searches: number
+    cached: boolean
+    chords: {
+      raw: string
+      key: string | null
+      roman: string | null
+      device: string | null
+      confidence: 'high' | 'medium' | 'low' | null
+    } | null
+    /** 템포/박자(코드 사이트가 같이 적은 경우만, 2026-08-16~) */
+    tempo?: { bpm: number | null; meter: string | null; feel: string | null } | null
+    facts: number
+    /** 외부 사실 본문(≤4, 200자 캡) — 벤치의 누출 산출용(정답명이 프롬프트에 있었나). */
+    factTexts?: string[]
+    similar: string[]
+    /** 장치 대표곡 참고 목록(lib/harmony.ts DEVICE_EXEMPLARS)이 프롬프트에 들어갔는지 */
+    sameDeviceSongs?: string[]
+    sources: string[]
+  }
+  /** LLM 사용량(lib/usage.ts): 단계별 input/cacheRead/cacheWrite/output 토큰·검색 수 + 공시 단가 기준
+   * 추정 비용(estUsd, intent 콜 제외). 2026-08-16~ — "유료 호출을 켜면 1건에 얼마"를 실측으로 답하기 위함. */
+  usage?: UsageLedgerEntries & { estUsd: number }
+  /** 사용자 조향 입력(intent reference/focus_dimension) — 조향된 큐레이션을 사후 분리하기 위함. */
+  steering?: {
+    reference?: { artist?: string; track: string; note?: string }
+    focus?: LinkDimension
   }
   /** 단계별 소요(ms) — [curate] TOTAL 로그와 같은 재료.
    * verify는 verifyAndFilter 총합(1차 검증+보충 Sonnet+보충 검증 포함 —
@@ -118,6 +229,9 @@ export type PipelineStatsV1 = {
     verifyFirst?: number
     supplementSonnet?: number
     supplementVerify?: number
+    /** dossier(ctx와 병렬 — ctx에 포함된 시간)와 판정 콜(verify에 포함) 분해 */
+    dossier?: number
+    judge?: number
   }
 }
 

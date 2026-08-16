@@ -32,7 +32,8 @@ export type LeapVerdictValue =
 
 // 비자명 축: 이 dims만으로 연결된 픽은 시대·장르가 겹쳐도 예외형으로 본다.
 // (mood/vocal_style 같은 자명 축이 하나라도 섞이면 예외 아님 — 엄격 부분집합)
-const NONOBVIOUS_DIMS = new Set(['groove', 'texture'])
+// tempo_feel(2026-08-16 추가)도 비자명 축 — 같은 시대·장르라도 템포·박자·필 공유는 정조 일반론이 아니다.
+const NONOBVIOUS_DIMS = new Set(['groove', 'texture', 'tempo_feel'])
 
 export type LeapVerdict = {
   trackId: string

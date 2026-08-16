@@ -34,4 +34,7 @@ export function anthropic(): Anthropic {
 export const MODELS = {
   intent: 'claude-haiku-4-5',
   kinship: 'claude-sonnet-4-6',
+  // 시드 dossier(lib/dossier.ts): Haiku + 서버측 web_search. 리서치·요약이라
+  // 음악 판단이 아니고, 검색 왕복이 지연의 본체라 빠른 모델이 맞다.
+  dossier: 'claude-haiku-4-5',
 } as const

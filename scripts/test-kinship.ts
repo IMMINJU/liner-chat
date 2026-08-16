@@ -76,7 +76,7 @@ async function main() {
         console.log(`\n[${cat}] (${byCat[cat].length})`)
         for (const t of byCat[cat]) {
           console.log(
-            `  - ${t.artist} "${t.track}" (${t.album}, ${t.year}) [${t.link_dimensions.join('/')}]`
+            `  - ${t.artist} "${t.track}" (${t.album}, ${t.year}) [${t.link_dimensions.join('/')}] fit=${t.fit}`
           )
           console.log(`      ${t.sonic_link}`)
         }
