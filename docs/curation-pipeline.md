@@ -124,7 +124,8 @@ peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든
 (tool use 강제, temperature 0.6, max_tokens **3400**(1차 하드캡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
 수동 race 백스톱)
 
-- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~11.5k 토큰** 정적 — count_tokens 실측 2026-08-16, 한국어 프롬프트라 예전 표기 4.5k는 틀렸다; 캐시 write ≈ $0.043/콜, read ≈ $0.0035; TTL 5분).
+- **프롬프트 정리(2026-08-16)**: 13.6k → 10.0k 토큰(Sonnet 4.6 토크나이저 기준; Sonnet 5 기준 10.5k). 6절 구조(역할+원형 / 카테고리와 개수 / kinship 규칙 / 근거 규칙 / 표기와 검증 / 출력 필드)로 재배열, 같은 규칙을 여러 곳에서 말하던 중복(정조≠kinship 5회, fit 척도 2회, 검증 규칙 3회, sonic_link 길이 3종 숫자)을 한 곳으로, 죽은 내용(audio_features 참고, 변경 이력 표기, Creep 예시 하나, 기본 off 기능 언급) 삭제. 규칙 내용은 유지.
+- **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~10.0k 토큰** 정적 — count_tokens 실측 2026-08-16, 정리 전 13.6k; 캐시 write ≈ $0.038/콜, read ≈ $0.003; TTL 5분).
   스키마 재시도·보충 콜·연속 디깅이 캐시를 히트한다. tools 블록도 캐시 프리픽스에 포함.
 - zod floor: **influence≥2, peer≥2, descendant≥1, kinship 후보≥4**
   (`CATEGORY_FLOORS`/`KINSHIP_POOL_MIN` 상수 하나를 refine과 관용 파서가 공유, 총 9곡 최소, 프롬프트상 13곡 최대). floor 이력: 3/3/2/3 →

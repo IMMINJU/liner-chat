@@ -6,7 +6,7 @@
 
 ## 왜
 
-사용자가 직접 든 친족 쌍(프롬프트 4항 예시)은 정조(mood)가 아니라 **이름 붙일 수 있는 원형**을
+사용자가 직접 든 친족 쌍(프롬프트 3절 "예시 쌍(사용자 카논)")은 정조(mood)가 아니라 **이름 붙일 수 있는 원형**을
 공유한다: 후커 부기 셔플, 스트레이트 에이트 드라이브 + 중간부 폭발, 토킹 블루스 창법, IV→iv 차용 하강,
 휘청이는 셔플 기타 훅. 무드가 정반대인 쌍(L.A. Woman ↔ La Grange)도 있다. 그런데 파이프라인은
 - link_dimensions 1,678개 중 mood 365·texture 352가 1·2위, progression 50(3%),
@@ -32,7 +32,7 @@
 | hit-the-road | Ray Charles Hit the Road Jack (1961) | 안달루시아 종지 | Runaway, Sultans of Swing(카논 → leaked), Happy Together, Stray Cat Strut, Smooth Criminal, Walk Don't Run | Wikipedia 안달루시아 목록 기준. Santana "Smooth"는 목록에 없어 교체(2026-08-16) |
 | attention | NewJeans Attention (2022) | 90s R&B 미니멀 그루브 (부정 대조) | Are You That Somebody, Any Time Any Place, TLC Creep, Right Here (+loose: Brandy, Erykah Badu) | 같은 장르라 규칙상 peer가 정상. 목적: 만능 픽 침입 측정 |
 | elephant | Tame Impala Elephant (2012) | 퍼즈 스톰프 + 원초적 보컬 (카논) | Well Well Well(카논 → leaked), I Want You (+loose: Sabbath, T. Rex, Zeppelin, QOTSA) | 복제 외 원형 픽이 나오는지 |
-| gstq / la-woman / sultans | 카논 시드 3개 | (프롬프트 4항 예시) | 파트너 곡(카논 → 기본 leaked, `KINSHIP_CANON_EXAMPLES=0`이면 held-out) | 카논 제거 실험용 |
+| gstq / la-woman / sultans | 카논 시드 3개 | (프롬프트 3절 "예시 쌍(사용자 카논)") | 파트너 곡(카논 → 기본 leaked, `KINSHIP_CANON_EXAMPLES=0`이면 held-out) | 카논 제거 실험용 |
 
 지표(2026-08-16 하니스):
 - **held-out 노출**(헤드라인): 정답이 노출됐고 **그 실행의 프롬프트 입력 어디에도 이름이 없었을 때만**. 누출
@@ -141,7 +141,7 @@ C held-out 개선 0·악화 1, intrusion 악화 2(입춘 Elliott Smith 매회 2,
 
 ## 카논 쌍 제거 실험 (2026-08-15 밤) — "예시를 빼도 그 곡이 올라오나?"
 
-`KINSHIP_CANON_EXAMPLES=0`(lib/kinship.ts의 검증 스위치 — 4항 예시 6불릿과 파트너 곡을 이름으로 언급하는 문장을
+`KINSHIP_CANON_EXAMPLES=0`(lib/kinship.ts의 검증 스위치 — 3절 예시 쌍 6불릿과 파트너 곡을 이름으로 언급하는 문장을
 전부 걷어낸다; 파트너 곡 언급 0건 확인) 로 카논 시드 4개를 돌리고, 같은 시드를 예시 포함(기본)으로도 돌렸다.
 케이스 gstq / la-woman / sultans / elephant, 정답 = 카논 파트너.
 
