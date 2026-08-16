@@ -35,6 +35,10 @@ export type PipelineStatsV1 = {
     /** 자동 표기 보정으로 수락된 수 (verified에 포함됨 — 분리 계측용).
      * optional-additive라 v는 그대로 1 (v2는 output contract가 바뀔 때만). */
     canonicalized?: { album: number; year: number }
+    /** 완화 게이트별 통과 수(verified에 포함, 한 곡이 여러 게이트면 각각 +1). 키는
+     * lib/spotify/catalog.ts RELAX_KINDS(artist_contains/artist_entity/title_subtitle/
+     * title_spelling/year_grace/edition/edition_comp). optional-additive(2026-08-16). */
+    relaxed?: Record<string, number>
     /** 탈락 표본 (12캡): 어떤 곡의 어떤 표기가 왜 떨어졌는지 사후 분석용 —
      * 사유 카운트만으론 "무표기 리이슈 vs LLM 연도 오기" 같은 인과 구분이
      * 불가능해서 추가(1차 캘리브레이션 판독의 관측 공백). 주장 튜플은 LLM

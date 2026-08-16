@@ -112,6 +112,7 @@
 >
 > 각 곡마다 채워야 할 필드:
 > - artist, track, album, year — 아래 "검증 통과" 규칙대로 정확하게.
+> - artist_alt, track_alt (선택): 한국·일본 등 비영어권 아티스트·곡은 Spotify에 로마자/영문 표기로 올라 있는 일이 많다(이소라 → "Lee Sora", 장필순 → "Jang Pil Soon", 검정치마 → "The Black Skirts", 범 내려온다 → "Tiger is Coming"). 그런 표기를 알면 적어라 — 1차 표기로 검증이 실패하면 이 표기로 다시 찾는다. 모르면 생략(짐작해서 만들지 마라).
 > - shared_archetype: kinship 후보에 필수 — 시드 원형 중 이 곡이 공유하는 것 하나(seed_archetypes의 표현 그대로). 다른 카테고리는 생략 가능.
 > - fit: 0~10 정수. 이 시드와의 실제 음악적 DNA 일치도(kinship 선별 방식 참조). 모든 카테고리에 적되, 노출 선별에는 kinship에서만 쓰인다.
 > - kinship_rank: kinship 후보에만. 1=가장 강한 친족, 후보끼리 서로 다른 정수. 다른 카테고리는 생략.

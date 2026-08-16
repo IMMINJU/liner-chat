@@ -131,6 +131,19 @@ function aggregate(rows: Row[], label: string, showGate = false): void {
       `  · canonicalized (verified에 포함, 자동 표기 보정): album ${canonAlbum} · year ${canonYear} — raw 통과율 ${pct(verified - canonAlbum - canonYear, proposed)}`
     )
   }
+  // 완화 게이트별 통과 수(2026-08-16 검증기 개편: 정체성 정확 + 에디션 선택). 한 곡이 여러
+  // 게이트를 거치면 각각 +1이라 합이 곡 수보다 클 수 있다.
+  const relaxed = new Map<string, number>()
+  for (const r of rows) {
+    for (const [k, n] of Object.entries(r.stats.verify.relaxed ?? {})) if (n > 0) bump(relaxed, k, n)
+  }
+  if (relaxed.size > 0) {
+    console.log(
+      `  · relaxed 게이트: ${sortedEntries(relaxed)
+        .map(([k, n]) => `${k} ${n}`)
+        .join(' · ')}`
+    )
+  }
   for (const [reason, cnt] of sortedEntries(byReason)) {
     console.log(
       `  - ${reason}: ${cnt} (${pct(cnt, failTotal)} of failures, ${pct(cnt, proposed)} of proposed)`

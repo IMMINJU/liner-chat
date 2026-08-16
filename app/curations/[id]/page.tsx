@@ -24,6 +24,9 @@ type RecRow = {
   artist: string
   album: string | null
   release: string | null
+  /** 검증기의 표시 연도(curation_tracks.display_year). 컴필/리이슈 에디션은 앨범 발매일이 곡의 연도가
+   * 아니라 이걸 우선 쓴다. NULL(구 데이터)이면 release로 폴백. */
+  displayYear: number | null
   coverUrl: string | null
   spotifyUrl: string | null
   category: string
@@ -71,6 +74,7 @@ export default async function CurationDetailPage({
         artist: artists.name,
         album: tracks.album,
         release: tracks.albumReleaseDate,
+        displayYear: curationTracks.displayYear,
         coverUrl: tracks.albumCoverUrl,
         spotifyUrl: tracks.spotifyUrl,
         category: curationTracks.category,
@@ -213,7 +217,7 @@ export default async function CurationDetailPage({
                       name={r.trackName}
                       artist={r.artist}
                       album={r.album}
-                      year={r.release ? Number(r.release.slice(0, 4)) : null}
+                      year={r.displayYear ?? (r.release ? Number(r.release.slice(0, 4)) : null)}
                       coverUrl={r.coverUrl}
                       spotifyUrl={r.spotifyUrl}
                       note={r.sonicLink}

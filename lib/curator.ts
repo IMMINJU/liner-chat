@@ -25,11 +25,14 @@ import {
   type TrackRec,
 } from './kinship'
 import {
+  fetchArtistCatalog,
   getArtist,
   getTrack,
   searchOneTrack,
   verifyTrack,
+  RELAX_KINDS,
   VERIFY_FAIL_REASONS,
+  type RelaxKind,
   type VerifiedTrack,
 } from './spotify/catalog'
 import {
@@ -487,7 +490,7 @@ function isRetryableInfra(err: unknown): boolean {
 }
 
 type VerifyOutcome =
-  | { llm: TrackRec; v: VerifiedTrack; canonicalized?: 'album' | 'year' }
+  | { llm: TrackRec; v: VerifiedTrack; canonicalized?: 'album' | 'year'; relaxed?: RelaxKind[] }
   | { llm: TrackRec; fail: SupplementVerifyFailure }
   | { llm: TrackRec; infra: true }
 
@@ -518,6 +521,8 @@ type VerifyBreakdown = {
   failuresByReason: PipelineStatsV1['verify']['failuresByReason']
   byCategory: PipelineStatsV1['verify']['byCategory']
   canonicalized: { album: number; year: number }
+  /** 완화 게이트별 통과 수(한 곡이 여러 게이트를 거치면 각각 +1) — verified에 포함됨 */
+  relaxed: Record<RelaxKind, number>
 }
 
 function newVerifyBreakdown(): VerifyBreakdown {
@@ -529,6 +534,7 @@ function newVerifyBreakdown(): VerifyBreakdown {
       CATEGORIES.map((c) => [c, { proposed: 0, accepted: 0 }])
     ) as VerifyBreakdown['byCategory'],
     canonicalized: { album: 0, year: 0 },
+    relaxed: Object.fromEntries(RELAX_KINDS.map((k) => [k, 0])) as Record<RelaxKind, number>,
   }
 }
 
@@ -542,6 +548,39 @@ function mergeVerifyBreakdown(into: VerifyBreakdown, from: VerifyBreakdown) {
   }
   into.canonicalized.album += from.canonicalized.album
   into.canonicalized.year += from.canonicalized.year
+  for (const k of RELAX_KINDS) into.relaxed[k] += from.relaxed[k]
+}
+
+/**
+ * 보충 프롬프트 근거: 1차에서 제목/아티스트 단계에서 떨어진 곡의 아티스트별로 실제 Spotify
+ * 곡 목록(인기순 상위 30)을 붙인다. Sonnet이 "Lucid"→"Lucid Dream", "파도"→"The Wave" 같은
+ * 표기 차이를 실제 목록에서 골라 재제출하게 하는 장치(2026-08-16 검증 누락 분석 ⑤).
+ * album/year 단계 실패는 에디션 선택이 대부분 살리므로 대상에서 뺀다. 실패해도 조용히 넘어간다.
+ */
+const CATALOG_MAX_ARTISTS = 6
+const CATALOG_MIN_HEADROOM_MS = 20_000
+async function attachArtistCatalogs(
+  failures: SupplementVerifyFailure[],
+  opts: { signal?: AbortSignal; deadlineMs?: number }
+): Promise<void> {
+  if (opts.deadlineMs !== undefined && opts.deadlineMs - Date.now() < CATALOG_MIN_HEADROOM_MS) return
+  const targets = failures.filter((f) => f.reason === 'not_found' || f.reason === 'title_mismatch')
+  const artistsSeen = new Map<string, SupplementVerifyFailure[]>()
+  for (const f of targets) {
+    const key = f.artist.trim().toLowerCase()
+    const list = artistsSeen.get(key)
+    if (list) list.push(f)
+    else if (artistsSeen.size < CATALOG_MAX_ARTISTS) artistsSeen.set(key, [f])
+  }
+  if (artistsSeen.size === 0) return
+  await Promise.all(
+    [...artistsSeen.values()].map(async (group) => {
+      const cat = await fetchArtistCatalog(group[0].artist, { signal: opts.signal, limit: 30 })
+      if (!cat) return
+      const catalog = { credit: cat.credit, tracks: cat.tracks.map((t) => ({ title: t.title, album: t.album, year: t.year })) }
+      for (const f of group) f.catalog = catalog
+    })
+  )
 }
 
 async function verifyBatch(
@@ -572,11 +611,31 @@ async function verifyBatch(
     recs,
     VERIFY_CONCURRENCY,
     async (t): Promise<VerifyOutcome> => {
-      const attempt = () =>
-        verifyTrack(
+      // 1차 표기로 실패(not_found/title/artist 계열)하면 LLM이 준 대체 표기(artist_alt/track_alt)로
+      // 최대 3회 더 찾는다 — 한국 카탈로그의 로마자 표기 차이로 멀쩡한 곡이 not_found로 떨어지던 문제
+      // (2026-08-16 #247: 이소라/장필순/검정치마/이날치 전부 탈락). 검증 규칙 자체(정확 일치)는 그대로다.
+      const alts: { artist: string; track: string }[] = []
+      if (t.artist_alt) alts.push({ artist: t.artist_alt, track: t.track })
+      if (t.track_alt) alts.push({ artist: t.artist, track: t.track_alt })
+      if (t.artist_alt && t.track_alt) alts.push({ artist: t.artist_alt, track: t.track_alt })
+      const attempt = async () => {
+        const first = await verifyTrack(
           { artist: t.artist, track: t.track, album: t.album, year: t.year },
           { signal, deadlineMs }
         )
+        if (first.ok || alts.length === 0) return first
+        if (first.reason !== 'not_found' && first.reason !== 'title_mismatch') return first
+        for (const alt of alts) {
+          if (signal?.aborted) break
+          if (deadlineMs !== undefined && deadlineMs - Date.now() < 15_000) break
+          const r = await verifyTrack({ artist: alt.artist, track: alt.track, album: t.album, year: t.year }, { signal, deadlineMs })
+          if (r.ok) {
+            console.log(`[verify] alt 표기로 통과: ${t.artist} — ${t.track} → ${alt.artist} — ${alt.track}`)
+            return r
+          }
+        }
+        return first
+      }
       const asFail = (r: {
         reason: SupplementVerifyFailure['reason']
         nearest?: SupplementVerifyFailure['nearest']
@@ -592,7 +651,7 @@ async function verifyBatch(
       try {
         const r = await attempt()
         return r.ok
-          ? { llm: t, v: r.track, canonicalized: r.canonicalized }
+          ? { llm: t, v: r.track, canonicalized: r.canonicalized, relaxed: r.relaxed }
           : asFail(r)
       } catch (err) {
         // Auth failure is systemic (bad credentials) — every track would
@@ -617,7 +676,7 @@ async function verifyBatch(
             try {
               const r = await attempt()
               return r.ok
-                ? { llm: t, v: r.track, canonicalized: r.canonicalized }
+                ? { llm: t, v: r.track, canonicalized: r.canonicalized, relaxed: r.relaxed }
                 : asFail(r)
             } catch {
               // fall through to infra
@@ -657,6 +716,12 @@ async function verifyBatch(
   for (const f of failures) breakdown.failuresByReason[f.reason]++
   for (const o of outcomes) {
     if ('v' in o && o.canonicalized) breakdown.canonicalized[o.canonicalized]++
+    if ('v' in o && o.relaxed) {
+      for (const k of o.relaxed) breakdown.relaxed[k]++
+      console.log(
+        `[verify] relaxed(${o.relaxed.join(',')}): ${o.llm.artist} — ${o.llm.track} (${o.llm.album} ${o.llm.year}) → ${o.v.artistName} — "${o.v.name}" | ${o.v.album} ${o.v.year ?? '?'}`
+      )
+    }
   }
 
   const accepted: RecWithVerified[] = []
@@ -1127,6 +1192,7 @@ async function verifyAndFilterCore(
       droppedByInfra: stats.droppedByInfra,
       byCategory: breakdown.byCategory,
       canonicalized: breakdown.canonicalized,
+      relaxed: breakdown.relaxed,
       ...(failSamplesAll.length > 0
         ? { failSamples: failSamplesAll.slice(0, 12) }
         : {}),
@@ -1260,6 +1326,9 @@ async function verifyAndFilterCore(
     }
   }
 
+  // 실패 아티스트의 실제 Spotify 곡 목록을 탈락 사유에 붙인다(제목 오기·영문 제목 교정 근거).
+  // Spotify 검색 1회/아티스트(≤6), 병렬, 하드캡 여유가 있을 때만 — 유료 호출 아님.
+  await attachArtistCatalogs(first.failures, { signal, deadlineMs })
   const tSup = Date.now()
   const supplement = await supplementKinship({
     ledger,
@@ -1370,6 +1439,9 @@ async function saveCuration(args: {
           sonicLink: r.sonic_link,
           linkDimensions: r.link_dimensions,
           position: c,
+          // 검증기의 표시 연도(컴필/리이슈 에디션이면 LLM이 주장한 오리지널 연도) — 상세 페이지가
+          // tracks.album_release_date 대신 이걸 우선 쓴다.
+          displayYear: r.year,
         }
       })
       await tx.insert(curationTracks).values(rows)

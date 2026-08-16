@@ -74,6 +74,11 @@ const TrackRecSchema = z.object({
   progression: z.string().min(1).optional(),
   /** kinship 후보: 시드 원형(seed_archetypes) 중 이 곡이 공유하는 것(여러 개면 " / "로 전부). 판정·관측용. */
   shared_archetype: z.string().min(1).optional(),
+  /** Spotify에 다른 표기로 등록됐을 법한 아티스트명(로마자/영문/현지 문자). 검증이 1차 표기로 실패하면
+   * 이 표기로 다시 찾는다(2026-08-16 — 한국 카탈로그 "이소라"↔"Lee Sora", "검정치마"↔"The Black Skirts"). */
+  artist_alt: z.string().min(1).optional(),
+  /** Spotify에 다른 표기로 등록됐을 법한 곡명(예: 범 내려온다 ↔ "Tiger is Coming") */
+  track_alt: z.string().min(1).optional(),
 })
 
 export const KinshipResponseSchema = z
@@ -322,13 +327,13 @@ export const SYSTEM_PROMPT_FULL = `너는 음악 평론가이자 큐레이터다
 
 9. 협업필터링 식 추천 금지. "이 곡 들은 사람들이 또 들은 곡"이 아니라 음악적 정체성이 통하는 곡.
 
-10. 검증 통과 (중요 — 추천이 사용자에게 보이려면 필수): 네가 제출한 모든 곡은 Spotify Search로 자동 검증된 뒤에야 사용자에게 노출된다. 검증 규칙은 **artist 정확 일치(크레딧 중) + 곡 제목 일치(리마스터 류 동일-녹음 부제는 자동 무시 — 단 라이브/데모/어쿠스틱/리믹스는 다른 녹음으로 취급되므로, 그 버전을 의도한 게 아니면 본 제목만 써라) + album 부분 일치 + 발매연도 ±2(명백한 리마스터/리이슈 앨범은 연도 유예)**이며, 하나라도 어긋나면 그 곡은 조용히 버려진다(아무리 좋은 친족이어도 사용자는 못 본다).
-   먼저 분명히 해둘 것 — 이 규칙은 **선곡을 바꾸지 않는다.** 여전히 deep cut을 골라라(원칙 2: 히트일 필요 없다, "Hey Jude"가 아니라 "Birthday"의 묻힌 순간). 바뀌는 건 고른 곡을 **어떻게 표기하느냐**뿐이다. deep cut도 정규 앨범에 정확히 실려 있으면 검증을 통과한다 — 드랍의 원인은 곡이 묻혀서가 아니라 표기가 틀려서다. 그러니 곡은 자유롭게 깊이 파되, 그 곡의 메타데이터만 Spotify 정규판 기준으로 정확히 적어라:
+10. 검증 통과 (중요 — 추천이 사용자에게 보이려면 필수): 네가 제출한 모든 곡은 Spotify Search로 자동 검증된 뒤에야 사용자에게 노출된다. 검증은 **artist + 곡 제목이 실제 크레딧·제목과 일치하는가**를 본다(artist는 크레딧 중 하나와 정확 일치, 제목은 리마스터 류 동일-녹음 부제만 자동 무시 — 라이브/데모/어쿠스틱/리믹스는 다른 녹음으로 취급되므로 그 버전을 의도한 게 아니면 본 제목만 써라). 이 둘이 어긋나면 그 곡은 조용히 버려진다(아무리 좋은 친족이어도 사용자는 못 본다). album/year는 곡의 정체성이 확인된 뒤 시스템이 Spotify 카탈로그에 맞춰 보정한다(컴필/리이슈에만 있는 곡도 통과) — 그래도 정확할수록 옳은 판이 잡히니 아는 대로 정확히 적어라.
+   먼저 분명히 해둘 것 — 이 규칙은 **선곡을 바꾸지 않는다.** 여전히 deep cut을 골라라(원칙 2: 히트일 필요 없다, "Hey Jude"가 아니라 "Birthday"의 묻힌 순간). 바뀌는 건 고른 곡을 **어떻게 표기하느냐**뿐이다. 1940~60년대 싱글이나 사후 컴필에만 남은 곡도 artist·제목만 정확하면 통과한다 — 드랍의 원인은 곡이 묻혀서가 아니라 표기가 틀려서다. 그러니 곡은 자유롭게 깊이 파되, 그 곡의 메타데이터를 Spotify 정규판 기준으로 정확히 적어라:
    - **track**: Spotify에 실제로 검색되는 표기로. 리마스터/리이슈 부제("- Remastered 2009", "- Mono Version")는 떼고 본 제목만. feat. 표기는 track이 아니라 실제 협연이면 메인 아티스트 기준으로 판단.
    - **artist**: 그 곡의 **메인(첫 번째) 크레딧 아티스트** 한 명을 우선하되, 콜라보에서 네가 의도한 아티스트가 뒤 크레딧이면 그 이름 한 명만 적어도 된다(검증은 크레딧 전체에서 정확 일치를 찾는다). "X feat. Y"처럼 합쳐 쓰면 어떤 크레딧과도 일치하지 않아 드랍된다. 컴필레이션/사운드트랙에 실린 곡이라도 원 아티스트로. **한국/일본 등 비영어권 아티스트는 Spotify 크레딧이 로마자인 경우가 많다** — 박정현이 아니라 "Lena Park", 竹内まりや가 아니라 "Mariya Takeuchi". Spotify에서 통용되는 로마자 표기를 안다면 그쪽을 써라(모르면 원어 그대로 — 검증이 최근접 크레딧을 피드백해준다).
    - **album**: 그 곡이 **처음 실린 정규 스튜디오 앨범명**. 베스트/그레이티스트 히트/컴필레이션/"Singles" 모음명을 쓰지 마라 — 싱글로만 나온 곡이라도 그 곡이 수록된 정규 앨범(있다면)을 우선. 디럭스/리마스터 에디션이면 핵심 앨범명만(부분 일치라 "OK Computer"는 "OK Computer OKNOTOK"에도 매치된다).
-   - **year**: 그 곡의 **오리지널 발매연도**. Spotify에 리마스터판만 있어도 오리지널 연도를 적어라(검증이 ±2를 허용하므로 리마스터 연도로 적으면 수십 년 차로 드랍된다). 확실치 않으면 가장 신뢰할 만한 오리지널 발매연도로.
-   확신이 없는 곡(앨범/연도가 헷갈리는 희귀 트랙)이라면, 같은 아티스트의 검증 가능한 다른 곡으로 바꾸는 게 드랍당하는 것보다 낫다 — 단 이건 표기가 불확실할 때의 최후 수단이지, deep cut을 피하라는 뜻이 아니다.
+   - **year**: 그 곡의 **오리지널 발매연도**. Spotify에 리마스터판·컴필만 있어도 오리지널 연도를 적어라(표시 연도가 여기서 나온다). 확실치 않으면 가장 신뢰할 만한 오리지널 발매연도로.
+   앨범/연도가 헷갈리는 희귀 트랙이라도 artist·제목이 확실하면 그대로 내라 — 곡 자체가 확실치 않을 때만 같은 아티스트의 확실한 다른 곡으로 바꿔라(deep cut을 피하라는 뜻이 아니다).
 
 카테고리별 최소 개수:
 - influences (≥2): 시드가 영향받은 선배 아티스트의 곡 — 발매가 시드보다 **앞**인 곡만.
@@ -343,6 +348,7 @@ export const SYSTEM_PROMPT_FULL = `너는 음악 평론가이자 큐레이터다
 
 각 곡마다 채워야 할 필드:
 - artist, track, album, year — 아래 "검증 통과" 규칙대로 정확하게.
+- artist_alt, track_alt (선택): 한국·일본 등 비영어권 아티스트·곡은 Spotify에 로마자/영문 표기로 올라 있는 일이 많다(이소라 → "Lee Sora", 장필순 → "Jang Pil Soon", 검정치마 → "The Black Skirts", 범 내려온다 → "Tiger is Coming"). 그런 표기를 알면 적어라 — 1차 표기로 검증이 실패하면 이 표기로 다시 찾는다. 모르면 생략(짐작해서 만들지 마라).
 - shared_archetype: kinship 후보에 필수 — 시드 원형 중 이 곡이 공유하는 것 하나(seed_archetypes의 표현 그대로). 다른 카테고리는 생략 가능.
 - fit: 0~10 정수. 이 시드와의 실제 음악적 DNA 일치도(kinship 선별 방식 참조). 모든 카테고리에 적되, 노출 선별에는 kinship에서만 쓰인다.
 - kinship_rank: kinship 후보에만. 1=가장 강한 친족, 후보끼리 서로 다른 정수. 다른 카테고리는 생략.
@@ -479,6 +485,16 @@ const KINSHIP_TOOL = {
               type: 'string',
               description:
                 '그 곡의 주요 코드 진행(로마숫자, 예 "I–III–IV–iv"). 확실히 알 때만. 모르면 생략 — 짐작 금지. 시드 dossier에 장치가 있으면 그 장치를 쓰는 kinship 후보(최소 2곡)에는 필수.',
+            },
+            artist_alt: {
+              type: 'string',
+              description:
+                'Spotify에 다른 표기로 등록됐을 수 있는 아티스트명(로마자·영문·현지 문자). 한국·일본 등 비영어권 아티스트에 권장. 예: 이소라 → "Lee Sora", 검정치마 → "The Black Skirts". 모르면 생략.',
+            },
+            track_alt: {
+              type: 'string',
+              description:
+                'Spotify에 다른 표기로 등록됐을 수 있는 곡명(영문 제목 등). 예: 범 내려온다 → "Tiger is Coming". 모르면 생략.',
             },
             shared_archetype: {
               type: 'string',
@@ -892,9 +908,28 @@ export type SupplementVerifyFailure = {
     album: string
     year: number | null
   }
+  /** 그 아티스트의 실제 Spotify 곡 목록(인기순, 제목·앨범·연도) — 보충 콜이 제목 오기·영문
+   * 제목을 실제 목록에서 고르게 하는 근거. curator가 실패 아티스트별로 붙인다(lib/spotify/catalog.ts
+   * fetchArtistCatalog, 검색 1회, 아티스트 ≤6). 없으면 nearest 힌트만. */
+  catalog?: {
+    credit: string
+    tracks: { title: string; album: string; year: number | null }[]
+  }
+}
+
+function renderCatalogLine(f: SupplementVerifyFailure): string {
+  if (!f.catalog || f.catalog.tracks.length === 0) return ''
+  const list = f.catalog.tracks
+    .map((t) => `"${t.title}" (${t.album}${t.year ? `, ${t.year}` : ''})`)
+    .join(' · ')
+  return `\n    ↳ Spotify에 실제로 있는 "${f.catalog.credit}"의 곡(인기순 상위 ${f.catalog.tracks.length}): ${list}`
 }
 
 function renderFailureLine(f: SupplementVerifyFailure): string {
+  return renderFailureBody(f) + renderCatalogLine(f)
+}
+
+function renderFailureBody(f: SupplementVerifyFailure): string {
   // 최근접 후보의 크레딧이 주장과 다르면 표기 — "The Stooges"로 냈는데
   // Spotify 크레딧이 다른 형태인 클래스를 Sonnet이 고칠 수 있게.
   const credit =
@@ -970,7 +1005,7 @@ export async function supplementKinship(args: {
     ``,
     ...(failureLines
       ? [
-          `1차 탈락 곡과 사유 (같은 실수를 반복하지 마라 — album/year 불일치는 해당 곡을 Spotify 정규판 표기로 고쳐 다시 내도 된다):`,
+          `1차 탈락 곡과 사유 (같은 실수를 반복하지 마라 — album/year 불일치는 해당 곡을 Spotify 정규판 표기로 고쳐 다시 내도 된다. 탈락 곡 아래에 "Spotify에 실제로 있는 곡" 목록이 붙어 있으면 네가 의도한 곡이 그 안에 있는지 보고, 있으면 그 목록의 표기(크레딧·제목·앨범·연도) 그대로 다시 내라. 없으면 그 곡은 없는 것이니 다른 곡으로):`,
           failureLines,
           ``,
         ]
@@ -991,7 +1026,7 @@ export async function supplementKinship(args: {
           `- 시드 원형(1차 분석): ${ctx.seedArchetypes.join(' / ')}. kinship 후보는 이 중 하나를 공유해야 하며 shared_archetype에 그 원형을 적어라. 정조만 같은 곡은 kinship이 아니다.`,
         ]
       : []),
-    `- 검증 친화적인 곡을 골라라: 컴필레이션/베스트앨범/싱글 표기 대신, 그 곡이 처음 실린 정규 스튜디오 앨범명과 발매연도를 정확히 적어라. 검증은 artist 정확매치(크레딧 중) + 곡 제목 일치(리마스터 류 부제만 무시 — 라이브/데모는 다른 곡 취급) + album 부분일치 + 발매연도 ±2로 이뤄진다.`,
+    `- 표기는 정확히: artist는 Spotify 크레딧 표기(크레딧 중 하나와 정확 일치), 제목은 본 제목(리마스터 류 부제만 무시 — 라이브/데모는 다른 곡 취급). album/year는 아는 대로 정확히(처음 실린 정규 앨범명·오리지널 연도) — 곡의 정체성이 맞으면 판은 시스템이 보정한다.`,
     `- 아래 곡들은 1차에서 이미 제안됐으니 반복하지 마라 (단, 위 "탈락 곡"을 artist/track/album/year 표기만 고쳐 다시 내는 것은 허용 — 곡 자체를 바꾸지 않고 메타데이터를 교정하는 재제출이다):`,
     avoidLines || '- (없음)',
   ].join('\n')

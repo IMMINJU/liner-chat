@@ -1,0 +1,1 @@
+ALTER TABLE "curation_tracks" ADD COLUMN "display_year" integer;

@@ -170,6 +170,10 @@ export const curationTracks = pgTable(
     sonicLink: text('sonic_link').notNull(),
     linkDimensions: text('link_dimensions').array().notNull().default([]),
     position: integer('position').notNull(),
+    /** 화면에 표시할 곡의 연도. 검증기가 컴필/리이슈 에디션으로 수락한 곡은 tracks.album_release_date가
+     * 그 판의 발매일(예: 1948년 곡의 1992 컴필)이라, LLM이 주장한 오리지널 연도를 여기 따로 둔다
+     * (2026-08-16 검증기 개편, docs/curation-pipeline.md §5.2). NULL이면 앨범 발매일 연도로 폴백. */
+    displayYear: integer('display_year'),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.curationId, t.trackId] }),

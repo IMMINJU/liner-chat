@@ -36,6 +36,13 @@
       "when": 1786817175898,
       "tag": "0004_awesome_otto_octavius",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1786855345418,
+      "tag": "0005_certain_proudstar",
+      "breakpoints": true
     }
   ]
 }

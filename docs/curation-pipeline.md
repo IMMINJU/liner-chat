@@ -156,98 +156,66 @@ peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든
 
 ## 5. Spotify verify (`lib/spotify/catalog.ts → verifyTrack`)
 
+**설계 원칙 (2026-08-16 개편)**: 검증기는 두 질문을 다른 무게로 심사한다.
+
+1. **정체성** (artist + title): 이 곡이 실재하고 LLM이 뜻한 곡인가. **정확 일치**가 원칙이고 완화는 아래 결정적 규칙 몇 개뿐. 할루시네이션 노출 금지는 이 게이트가 지킨다.
+2. **에디션** (album + year): 어떤 판을 틀 것인가. LLM의 앨범·연도 기억은 틀려도 곡의 정체성이 흔들리지 않으므로, 주장과 다르면 거절하지 않고 **에디션을 고른다**.
+
+개편 근거(08-14~16 실측 168건, 탈락 480건 = 고유 182쌍): 탈락의 절반 이상이 "곡은 맞는데 앨범·연도 심사에서 떨어지는" 클래스였다. 1940~60년대 싱글(Hooker, Howlin' Wolf, Percy Mayfield…)·사후 컴필/OST 전용 곡(Aaliyah "Are You That Somebody", 竹内まりや "Plastic Love", Beatles "I'm Down")은 프롬프트가 요구하는 "첫 정규 앨범 + 오리지널 연도"로는 구조적으로 통과가 불가능했고, LLM이 앨범/연도만 틀린 곡(Pond, IU "Epilogue", Bad Religion "Infected"…)은 canonicalize 가드(±2년)가 좁아 못 살렸다. 회귀 픽스처(`scripts/fixtures/verify-cases.ts`, 96건)에서 개편 전 0/61 → 개편 후 62/62 통과, 오수락 0/20.
+
 **입력 (per track)**: `{ artist, track, album, year }` · **출력**: `VerifyResult`
 
 ```ts
 type VerifyResult =
-  | { ok: true; track: VerifiedTrack }
+  | { ok: true; track: VerifiedTrack
+      canonicalized?: 'album' | 'year'   // 표기 보정 수락(하위 호환 카운터)
+      relaxed?: RelaxKind[] }            // 어떤 완화 게이트로 통과했나 (없으면 전부 정확 일치)
   | { ok: false
       reason: 'not_found' | 'title_mismatch' | 'album_mismatch' | 'year_mismatch'
-      // nearest는 전 사유에서 canonical artist/track/album/year 포함(R8부터 —
-      // 깊은 실패에서도 크레딧 표기를 사후 검증·보충 피드백에 쓰기 위해).
-      // not_found일 땐 같은 제목의 다른-크레딧 최고 후보가 수리 힌트
-      // ("아이유"↔"IU" 표기차 복구용).
-      // 힌트 후보는 카라오케/트리뷰트 노이즈 제외, 주장 album 구문일치 우선,
-      // popularity 타이브레이크. 재제출도 동일 artist-exact 게이트를 재통과
-      // 해야 하므로 검증 완화가 아니다.
       nearest?: { artist?: string; track?: string; album: string; year: number | null } }
+// RelaxKind = artist_contains | artist_entity | title_subtitle | title_spelling
+//           | year_grace | edition | edition_comp
 ```
 
-**표기 정규화** (매치 전, 양측 대칭): `&`↔"and" 표기차("Simon & Garfunkel"↔
-"Simon and Garfunkel")는 **변형쌍 병행 비교**로 흡수한다 — 기준 정규화 자체를
-바꾸면 &-생략 표기("Earth Wind Fire"↔"Earth, Wind & Fire", 기존 매치)가
-회귀하므로, base쌍 OR and-치환쌍이 일치하면 매치(구 동작의 엄격한 상위집합.
-+/×/x는 AC/DC류 위양성 때문에 보류). artist/title/album 게이트와 시드 픽에
-적용. 주장 artist는 표기 변형 셋으로 매치를 시도한다 — ① 원형 ②
-`feat./featuring` 꼬리 제거형("with"는 실제 크레딧과, 단독 "ft."는 지명
-"Ft. Worth"류와 충돌해 제외) ③ **병기 스플릿**("조이 (Joy)" → "조이"/"Joy",
-3차 배치의 K-표기 병기가 크레딧 "JOY"와 불일치하던 실측 구제; feat 계열
-괄호는 제외) ④ **공백 접합 변형**("Lim Chang-jung" ↔ 크레딧 "Lim Changjung",
-4차 배치 실측 — 로마자 하이픈/띄어쓰기 분절 차 흡수, 문자 시퀀스 전체 동일
-요구라 정확 일치 유지, 아티스트 게이트만. 가드: 1자 토큰이 있으면 접합 안 함
-— "will.i.am"→"william" 붕괴로 별개 William 크레딧과 충돌하는 클래스 차단).
-주장 측만 변형 셋을 만들고, 후보 크레딧은 추가 변형 없이 **같은
-normalize/접합 키로 비교만** 한다 — 어느 변형이든 크레딧과 **정확 일치**해야
-하므로 검증 완화가 아니다.
+### 5.1 정체성 게이트
 
-**매치 규칙** (게이트 순서: artist → title → album → year):
-- artist 정확 일치 (normalize 후) — **후보의 크레딧 전체 중** 정확 일치하는 크레딧을
-  찾는다(첫 크레딧만이 아니라). 콜라보 곡에서 LLM이 의도한 아티스트가 2번째 크레딧일
-  때의 false drop을 막고, 이후 다양성 캡·표시 아티스트는 **매치된 크레딧** 기준.
-  체인 제외만은 **모든 크레딧**을 검사(콜라보가 다른 크레딧 명의로 체인 제외를
-  우회하지 못하게). ※ 알려진 비대칭(수용됨): `tracks.artist_id`는 canonical하게 첫
-  크레딧을 저장하므로, 2번째 크레딧 매치 픽은 즉시 응답(매치 크레딧)과 저장 후 상세
-  페이지(첫 크레딧)의 아티스트 표기가 다를 수 있고, 과거 큐레이션의 그 픽은 체인
-  셋에 첫 크레딧으로 들어간다.
-- **곡 제목 일치**: 양쪽에서 **동일 녹음 표기의 꼬리 부제만** 제거("- Remastered
-  2009"/"(Mono Version)"/"[2011 Remaster]"/"- Bowie Mix" — EQUIV 어휘에 걸리는
-  꼬리만. bare "mix"는 2차 배치 실측으로 복원(Raw Power 정규판 트랙명이
-  "- Bowie Mix"라 제목 게이트에서 죽어 year_mismatch로 위장됐음) — 단
-  Remix/Club/Extended/Dub/Dance/12인치 꼬리는 VARIANT 가드로 계속 보존
-  (다른-편집이 원곡으로 접히지 않게). "(Don't Fear) The Reaper"의 선행 괄호는 보존)하고
-  normalize한 뒤 **정확 일치**.
-  live/demo/acoustic/remix 같은 **다른 녹음(VARIANT) 표기는 절대 벗기지 않는다** —
-  "Creep - Live"는 "creep live"로 남아 "Creep"과 불일치하므로, 디럭스판의 라이브
-  보너스가 스튜디오 원곡으로 오검증되지 않는다. 느슨한 contains는 금지 — 같은
-  앨범의 "Run"↔"Run Away"가 서로 통과해버린다. 이 게이트가 없으면 tier-2 비필터
-  검색에서 할루시네이션 제목이 같은 앨범·연도의 **다른 실곡**으로 오검증될 수 있다.
-- album 부분 일치 (양방향, **토큰 경계** phrase contains) — "war" ⊄ "warchild",
-  "ok computer" ⊂ "ok computer oknotok"는 유지
-- 발매연도 ±2, 단 **리이슈 연도 유예**: 앞 게이트를 전부 통과한 후보의 앨범명이
-  `/remaster|deluxe|anniversary|reissue|expanded|legacy/i`이고 후보 연도가 주장
-  연도보다 나중이면 통과 (컴필 방어: `/best|greatest|hits|singles|collection|anthology|soundtrack|live/i`
-  앨범은 유예 불가). 유예된 매치의 **표시 연도는 LLM이 주장한 오리지널 연도**
-  (2009 리마스터로 잡힌 1973년 곡이 "2009"로 표기되지 않게).
+**artist** — 주장 표기의 변형 셋(① 원형 ② `feat./featuring` 꼬리 제거 ③ 병기 괄호 스플릿 "조이 (Joy)" ④ 접속 꼬리 제거 "Elvis Costello & The Attractions"→"Elvis Costello"(남는 쪽 2토큰 이상일 때만) ⑤ 공백 접합 "Lim Chang-jung"↔"Lim Changjung", 양방향)을 만들어 후보의 **크레딧 전체** 중 하나와 정확 일치(콜라보의 2번째 크레딧 허용, `&`↔and 변형쌍 병행). 그 위의 완화 두 가지:
+- `artist_contains` — **strong**: 주장이 크레딧의 머리이고 접속어/밴드 접미가 뒤따르거나("Elvis Costello" ⊂ "Elvis Costello & The Attractions", "Ty Segall" ⊂ "Ty Segall Band") " / "로 나뉜 부분 하나와 일치("ODD EYE CIRCLE" ⊂ "LOOΠΔ / ODD EYE CIRCLE"). **weak**: 그 밖의 포함(주장이 크레딧 중간·끝 "DJ Buddy Holly", 역포함 "Jimi Hendrix" ⊂ "The Jimi Hendrix Experience") — weak는 **LLM이 댄 album까지 일치할 때만** 정체성으로 인정하고 에디션 선택엔 쓰지 않는다(피처링 커버·"DJ X"가 원곡 대신 뜨는 문 차단). 단일 토큰 주장은 포함 매치를 하지 않는다("Prince" ⊂ "Prince Royce").
+- `artist_entity` — 문자열로 못 맞췄을 때(not_found) Spotify **아티스트 검색**(`type=artist`, 상위 5)으로 주장을 엔티티 ID로 풀고 크레딧 ID로 일치. 로마자 표기 클래스의 정답 경로("이소라"→Lee Sora, "새소년"→SE SO NEON, "The Descendents"→Descendents). 채택 규칙: 이름이 위 정확/strong 포함 규칙으로 맞는 엔티티 전부 + (비라틴 문자 2자 이상 주장이면) 1위(팔로워 ≥300). 실패 뒤에만 1콜, 프로세스 캐시. 엉뚱한 엔티티가 잡혀도 제목 게이트가 남아 있어 "같은 제목의 곡을 가진 엉뚱한 아티스트"일 때만 위양성이 된다.
 
-**보수적 canonicalize (전 tier 실패 후 최후 단계)**: artist+제목 정확 일치까지
-갔는데 album/year 표기만 틀린 후보를 canonical 표기로 자동 수락 —
-- album 구제: 후보 연도 ±2 이내 + 앨범이 라이브/방송/트리뷰트 계열
-  (`/live|concert|unplugged|sessions?|radio|bbc|mtv|karaoke|tribute|made famous/i`)
-  아님 + **비컴필 후보만** + 풀 내 재생시간이 한 클러스터(±10s — 동명이곡 방어)
-  일 때 최조기 후보. 수락 표기는 후보의 canonical album/year.
-- year 구제: album은 이미 부분일치 + 후보 연도가 주장보다 **이른 경우만**
-  (재녹음은 항상 나중이라 이 방향은 구조적으로 안전) + Δ≤6.
-- 계측: `pipeline_stats.verify.canonicalized{album,year}` (verified에 포함,
-  리포트가 raw 통과율과 분리 표기). 잔여 위양성(같은 아티스트의 근접 연도
-  동명이곡)은 duration 가드가 1차 방어 — 실측으로 재조정.
-- 정규식 정정: `re-recorded`·`Taylor's Version`은 **다른 녹음**(VARIANT) —
-  초기의 EQUIV 배치 오류를 정정해 연도 게이트 하나에 기대던 방어를 제목
-  게이트로 이중화.
+**title** — 양쪽에서 동일 녹음의 꼬리 부제("- Remastered 2009", "(Mono Version)", "- Bowie Mix")만 벗기고 normalize 후 **정확 일치**. live/demo/acoustic/remix/broadcast/cover/re-recorded/Taylor's Version 같은 **다른 녹음(VARIANT) 표기는 절대 벗기지 않는다**("Creep - Live" ≠ "Creep"). 느슨한 contains 금지("Run"↔"Run Away"). 완화 두 가지:
+- `title_subtitle` — **한쪽에만** 붙은 괄호/콜론 부제를 뗀 기본형과 다른 쪽 전체형이 같으면 같은 곡("Breathe" = "Breathe (In the Air)", "Gloria" = "Gloria: In Excelsis Deo", "Close to You" = "(They Long To Be) Close To You"). 기본형끼리는 비교하지 않는다("Song (Part 1)"과 "Song (Part 2)"가 "song"으로 만나면 안 되므로). 다른 트랙/녹음을 뜻하는 부제(reprise·intro·part·live·remix·arr.·숫자·로마숫자·" / " 메들리)는 떼지 않는다.
+- `title_spelling` — in'/ing 접미 접기("Thinkin Bout You" = "Thinking Bout You", "Smokestack Lightnin'" = "Smokestack Lightning"), 어근 4자 이상에서만. 편집거리류 퍼지 매칭은 안 쓴다.
+
+### 5.2 에디션 선택 (`chooseEdition`)
+
+정체성이 통과한 후보 중 주장 album/year와 다른 것들은 전 tier에 걸쳐 모아두고, 정확 일치 후보가 하나도 없을 때 다음 순서로 하나를 고른다:
+- **(a) album 일치·연도만 다름** → 수락 (`year_grace`, `canonicalized: 'year'`). 표시 연도: 컴필/리이슈 앨범이거나 후보가 주장보다 10년 이상 늦으면 **주장(오리지널) 연도**, 아니면 후보 연도(LLM 연도 오기로 본다). Novo Amor "Anchor" 2013→2017(후보), Woody Guthrie "Dust Bowl Ballads" 1940→1940(주장).
+- **(b) 그 밖의 에디션** → 1st 크레딧·비라이브·비정크 후보만 놓고 **정확 일치 후보 우선 → Spotify popularity → album 타입(album>single>기타) → |Δ|** 순으로 하나(`edition`, 컴필/리이슈면 `edition_comp`; `canonicalized: 'album'`). 인기를 앞세우는 이유: 같은 제목의 여러 판 중 사람들이 실제로 트는 판이 그 곡의 정본에 가장 가깝고, 무명 아카펠라 편곡·그레이 컴필("Essential Classics, Vol. 745")이 정규판을 이기지 못하게 하기 위해서다. 컴필은 주장 연도 ≤ 후보 연도+2일 때만(더 이른 컴필은 다른 곡). 표시 연도 규칙은 (a)와 같다.
+- 제외: 2nd 크레딧 콜라보, weak 포함 일치, 라이브/방송/카라오케/트리뷰트/커버/편곡/연도범위 아카이브 앨범(`LIVEISH_ALBUM_RE`), 정크 컴필(`JUNK_ALBUM_RE`).
+- 잔여 위험: 제목이 같은 **재녹음**(같은 아티스트, 다른 시기: Jaurim 25주년판, Nell 2026 재발매)이 정규판 대신 뜨는 것. `pipeline_stats.verify.relaxed`로 세고 문제 클래스가 보이면 조인다.
+- **표시 연도 영속**: 즉시 응답은 `VerifiedTrack.year`(표시 연도)를 쓰지만 `tracks.album_release_date`는 그 판의 발매일이라, 상세 페이지가 같은 연도를 보이도록 `curation_tracks.display_year`에 저장한다(2026-08-16 #251에서 MJ Cole "Sincere"가 2026 리마스터 컴필 날짜로 보이던 문제, 마이그레이션 0005). 시간축 재분류·leap 감사도 표시 연도 기준.
+- 정확 통과 후보가 한 페이지에 여럿이면 대시 꼬리(" - Radio Edit") 없는 제목 → 인기 순으로 고른다(Spotify 순서상 에디트/싱글판이 앨범판보다 먼저 오는 일이 잦다).
+
+예전의 "보수적 canonicalize"(album ±2년·duration 클러스터 / year 이른 방향 Δ≤6)는 이 절차에 흡수됐다. `canonicalized{album,year}` 카운터는 의미를 유지한 채 계속 기록된다(리포트가 raw 통과율과 분리 표기).
+
+### 5.3 계층 검색 (후보 조회, 각 limit 25)
+
+1. `track:"X" artist:"Y"` 필드 필터 쿼리(따옴표 새니타이즈).
+2. 1차가 `not_found`/`title_mismatch`일 때만 비필터 `"X Y"` 1회. album/year 단계까지 갔으면 같은 결과라 건너뛴다.
+3. **rescue**: 최종 실패가 `album_mismatch`면 `track+artist+album` 3중 필드 필터 1콜(컴필이 검색 상위를 점령한 패턴에서 정규판 구제).
+4. **entity**: 최종 실패가 `not_found`면 아티스트 엔티티 해석 → 이미 받은 페이지를 ID 기준으로 재판정(추가 콜 0) → 그 엔티티의 후보가 하나도 없었으면 정식 이름으로 `track:"X" artist:"<entity>"` 1회.
+5. 그래도 정확 일치가 없으면 §5.2 에디션 선택.
+
+각 tier는 잔여 시간(deadlineMs, tier당 12s 여유)이 있을 때만 돈다. 탈락 시 `reason`과 최근접 후보의 정규 artist/title/album/year를 돌려준다(not_found일 땐 같은 제목의 다른-크레딧 최고 후보가 수리 힌트) → 보충 프롬프트 재료. **인프라 실패(429/5xx/타임아웃)는 throw** — 호출자가 "곡이 없다"와 구분한다.
+
+**대체 표기 재검증**: LLM이 `artist_alt`/`track_alt`를 주면 1차 표기가 not_found/title_mismatch일 때 (artist_alt, track) → (artist, track_alt) → (artist_alt, track_alt) 순으로 최대 3회 더 찾는다(헤드룸 15s 미만이면 중단). 엔티티 게이트가 로마자 아티스트는 대부분 흡수하지만, **영문 제목**("파도"→"The Wave", "범 내려온다"→"Tiger is Coming")은 여전히 track_alt 또는 보충 콜의 아티스트 곡 목록(§7)으로만 잡힌다.
+
+**계측**: `pipeline_stats.verify.relaxed{artist_contains, artist_entity, title_subtitle, title_spelling, year_grace, edition, edition_comp}`(verified에 포함, 한 곡이 여러 게이트를 거치면 각각 +1) + 서버 로그 `[verify] relaxed(...)` 한 줄. 리포트(`report-pipeline-stats.ts`)가 합산 표기.
+
+**회귀 픽스처**: `pnpm tsx scripts/verify-regress.ts` — `scripts/fixtures/verify-cases.ts`(실패 기록에서 라벨링한 96건: pass 62 / fail 20 / either 14)를 dryRun으로 돌려 MISS·FALSE ACCEPT를 센다. Spotify 검색만 쓰므로 비용 0, DB 쓰기 0. 검증 규칙을 고치면 먼저 돌린다(오수락이 1이라도 나오면 exit 1).
 
 normalize는 [glossary.md](glossary.md).
-
-**계층 검색 (후보 조회만 완화, 규칙은 그대로, 각 limit 25)**:
-1. `track:"X" artist:"Y"` 필드 필터 쿼리 (따옴표는 새니타이즈 — 필드 문법 400 방지)
-2. 1차가 `not_found`(그 아티스트 후보 없음) **또는** `title_mismatch`(필드 필터의
-   퍼지 제목 매칭이 정규판을 놓침)일 때만 비필터 쿼리 `"X Y"`로 한 번 더.
-   album/year 단계까지 갔으면 2차는 같은 결과라 건너뛴다.
-3. **rescue tier**: 최종 실패가 `album_mismatch`면(컴필레이션이 검색 상위 점령 패턴)
-   `track+artist+album` 3중 필드 필터 1콜로 정규 앨범판을 구제 시도.
-
-탈락 시 `reason`과 최근접 후보의 정규 **artist/title/album/year**를 돌려준다(artist는
-전 사유에 저장 — 2차 배치의 "크레딧 변형 위장" 가설류를 사후 검증하고, 보충 피드백이
-주장과 다른 크레딧을 표기할 수 있게) → 보충 프롬프트 피드백 재료. **인프라 실패
-(429/5xx/타임아웃)는 null이 아니라 throw** — 호출자가 "곡이 없다"와 구분해서 다룬다.
 
 ## 6. Verify 배치 + dedupe/다양성 (`lib/curator.ts → verifyBatch`)
 
@@ -340,7 +308,14 @@ verify 후 카테고리가 floor **미만**이면(비어있을 때만이 아니�
   album/year 표기만 고쳐 다시 내는 것을 명시적으로 허용(같은 실수 반복 방지).
   인프라 실패분은 LLM 잘못이 아니므로 피드백에 넣지 않는다. ④ (LEAP_PHASE_B=1)
   **weak_leap 판정 픽 목록** — "동시대·동장르에 머물지 말고 강을 건너는 픽으로"
-  피드백 (§7.5).
+  피드백 (§7.5). ⑤ **실패 아티스트의 실제 Spotify 곡 목록** (2026-08-16,
+  `lib/spotify/catalog.ts → fetchArtistCatalog`, `lib/curator.ts → attachArtistCatalogs`):
+  not_found/title_mismatch로 떨어진 곡의 아티스트별로 `artist:"X"` 검색 1회(엔티티 해석
+  캐시 공유)로 인기순 상위 30곡(제목·앨범·연도, 라이브/노이즈 제외)을 탈락 사유 아래에
+  붙이고 "의도한 곡이 목록에 있으면 그 표기 그대로, 없으면 다른 곡으로"를 지시한다.
+  "Lucid"→"Lucid Dream", "파도"→"The Wave", "범 내려온다"→"Tiger is Coming" 같은
+  제목 오기·영문 제목을 LLM이 실제 목록에서 고르게 하는 장치. 아티스트 ≤6, 병렬,
+  하드캡 20s 미만이면 생략. 유료 호출 아님(토큰 아티스트당 ~300 입력).
 - best-effort: 타임아웃(30s)/스키마 미스/abort 시 빈 결과로 1차분만 출하. 절대 throw 안 함.
 - 반환 트랙은 같은 `FilterState`로 재검증·재필터.
 

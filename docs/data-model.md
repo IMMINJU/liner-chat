@@ -140,7 +140,7 @@
 attempted/skippedReason/deficits/added, leap 감사 결과(`status` + verdicts — timeout도
 기록해 증거가 조용히 사라지지 않게), 단계별 타이밍, 그리고 2026-08-15부터 optional-additive로
 제안 전수 처리 결과(`proposals`: shown/surplus/verify_failed/duplicate/diversity/infra, 40캡)와
-kinship 후보 풀 요약(`kinshipPool`: proposed→verified→shown, fit 목록, judge{status ok|not_needed|skipped|timeout|failed, coverage}), 시드 dossier(`dossier`: chords·factTexts·similar·sameDeviceSongs·sources), 조향 입력(`steering`: reference/focus), `timings.dossier/judge`, LLM 사용량(`usage`: 단계별 input/cacheRead/cacheWrite/output 토큰·검색 수 + 공시 단가 추정 `estUsd`, `lib/usage.ts`)(2026-08-16 추가, 전부 optional-additive라 v는 1 유지). **API 응답 계약(CurateOk.stats)과
+kinship 후보 풀 요약(`kinshipPool`: proposed→verified→shown, fit 목록, judge{status ok|not_needed|skipped|timeout|failed, coverage}), 시드 dossier(`dossier`: chords·factTexts·similar·sameDeviceSongs·sources), 조향 입력(`steering`: reference/focus), `timings.dossier/judge`, LLM 사용량(`usage`: 단계별 input/cacheRead/cacheWrite/output 토큰·검색 수 + 공시 단가 추정 `estUsd`, `lib/usage.ts`), verify 완화 게이트별 통과 수(`verify.relaxed`: artist_contains/artist_entity/title_subtitle/title_spelling/year_grace/edition/edition_comp — 2026-08-16 검증기 개편, [curation-pipeline.md](curation-pipeline.md) §5)(2026-08-16 추가, 전부 optional-additive라 v는 1 유지). **API 응답 계약(CurateOk.stats)과
 무관한 DB 전용 관측 데이터**로, leap Phase B 결정과 verify 규칙 캘리브레이션의 근거다.
 과거 행은 NULL (마이그레이션 `0003_blue_may_parker.sql`).
 
@@ -157,8 +157,9 @@ kinship 후보 풀 요약(`kinshipPool`: proposed→verified→shown, fit 목록
 | `track_id` FK |
 | `category` ∈ {influence, peer, descendant, kinship} |
 | `sonic_link` text (한국어 1-2문장) |
-| `link_dimensions` text[] ⊆ 8 enum (mood/structure/texture/narrative/groove/vocal_style/melody/progression) |
+| `link_dimensions` text[] ⊆ 9 enum (mood/structure/texture/narrative/groove/vocal_style/melody/progression/tempo_feel) |
 | `position` int — 한 카테고리 내 정렬 |
+| `display_year` int NULL — 화면 표시 연도. 검증기가 컴필/리이슈 에디션으로 수락한 곡은 `tracks.album_release_date`가 그 판의 발매일(1948년 곡의 1992 컴필)이라 LLM이 주장한 오리지널 연도를 따로 둔다(2026-08-16, 마이그레이션 `0005_certain_proudstar.sql`, [curation-pipeline.md](curation-pipeline.md) §5.2). NULL(구 데이터)이면 앨범 발매일 연도로 폴백 |
 | PK = (curation_id, track_id) |
 
 **Invariants:**

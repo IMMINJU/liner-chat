@@ -19,6 +19,9 @@ export type SpotifyAlbumRef = {
   name: string
   release_date: string // YYYY | YYYY-MM | YYYY-MM-DD
   release_date_precision?: 'year' | 'month' | 'day'
+  /** 'album' | 'single' | 'compilation' — 검색 결과의 simplified album에 실려 온다.
+   * 검증기의 에디션 선택(컴필 유예)에 쓴다. */
+  album_type?: string
   /** Spotify returns 3 sizes (640/300/64). We pick the middle one. */
   images?: SpotifyImage[]
 }

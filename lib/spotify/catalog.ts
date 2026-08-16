@@ -242,13 +242,38 @@ export const VERIFY_FAIL_REASONS = [
 ] as const
 export type VerifyFailReason = (typeof VERIFY_FAIL_REASONS)[number]
 
+/**
+ * 정확 일치 대신 어떤 완화 게이트로 통과했는지 (pipeline_stats.verify.relaxed 계측).
+ * 정체성(artist+title)은 여전히 확인된 상태에서만 붙는다.
+ *   artist_contains  주장이 크레딧에 구 단위로 포함("Elvis Costello" ⊂ "Elvis Costello & The Attractions",
+ *                    "ODD EYE CIRCLE" ⊂ "LOOΠΔ / ODD EYE CIRCLE") 또는 그 역(2토큰 이상 크레딧)
+ *   artist_entity    Spotify 아티스트 검색으로 주장을 엔티티(ID)로 풀어 크레딧 ID로 일치("이소라" → Lee Sora)
+ *   title_subtitle   한쪽에만 붙은 괄호/콜론 부제를 뗀 비교("Breathe" = "Breathe (In the Air)")
+ *   title_spelling   in'/ing 접미 동일시("Thinkin Bout You" = "Thinking Bout You")
+ *   year_grace       album까지 일치했는데 연도만 ±2 밖 — 컴필/리이슈/에디션 차이로 보고 수락
+ *   edition          album 불일치 — 정규(album/single) 에디션 중 하나를 골라 수락(LLM 앨범 오기)
+ *   edition_comp     정규 에디션이 없어 컴필/리이슈 에디션으로 수락(주장 연도 ≤ 후보 연도)
+ */
+export const RELAX_KINDS = [
+  'artist_contains',
+  'artist_entity',
+  'title_subtitle',
+  'title_spelling',
+  'year_grace',
+  'edition',
+  'edition_comp',
+] as const
+export type RelaxKind = (typeof RELAX_KINDS)[number]
+
 export type VerifyResult =
   | {
       ok: true
       track: VerifiedTrack
-      /** 자동 표기 보정으로 수락됨 — album: 주장 앨범 대신 canonical 앨범,
-       * year: 주장 연도 대신 canonical(더 이른) 연도. pipeline_stats 계측용. */
+      /** 자동 표기 보정으로 수락됨 — album: 주장 앨범 대신 canonical 앨범(에디션 선택),
+       * year: 주장 연도와 다른 연도의 에디션. pipeline_stats 계측용(하위 호환 카운터). */
       canonicalized?: 'album' | 'year'
+      /** 정확 일치가 아니라 완화 게이트로 통과한 경우 그 종류(들). 없으면 전부 정확 일치. */
+      relaxed?: RelaxKind[]
     }
   | {
       ok: false
@@ -306,7 +331,7 @@ const EQUIV_NOISE_RE =
 // 꼬리에서만 의미가 있으므로(strippable = EQUIV && !VARIANT) 이 토큰들을
 // 넣어도 다른 제목엔 영향 없음.
 const VARIANT_NOISE_RE =
-  /\b(live|acoustic|demo|remix|instrumental|unplugged|session|take|rehearsal|alternate|a\s?cappella|karaoke|cover|re-?recorded|taylor'?s version|club|extended|dub|dance|12\s?(?:inch|"))\b/i
+  /\b(live|acoustic|demo|remix|instrumental|unplugged|session|take|rehearsal|alternate|a\s?cappella|karaoke|covers?|re-?recorded|taylor'?s version|club|extended|dub|dance|12\s?(?:inch|")|broadcast|bootleg|soundcheck|outtake|arr\.?|arranged|arrangement|tribute|orchestral|symphonic|lullaby|8[- ]?bit|music box)\b/i
 
 /**
  * Remove trailing SAME-recording decorations ("- Remastered 2009", "(Mono
@@ -331,54 +356,30 @@ export function stripVersionNoise(raw: string): string {
   return s.trim() || raw
 }
 
-// --- Reissue year grace -----------------------------------------------------
-// Some tracks exist on Spotify ONLY as a later remaster/deluxe whose album
-// release_date is decades after the original year the LLM (correctly) wrote.
-// Grace the ±2 rule only when every stronger gate (artist, title, album base
-// name) has already passed, the album name explicitly says it's a reissue,
-// and the candidate year is LATER than the claimed original. Compilations are
-// excluded so a short album name contained in a comp title can't sneak in.
+// --- Album classes -----------------------------------------------------------
+// 에디션 선택·연도 유예에 쓰는 앨범 분류. 정확한 분류가 목적이 아니라
+// "이 후보를 정규 에디션으로 볼지, 컴필/리이슈로 볼지"의 힌트다 —
+// 오분류의 영향은 표시 연도 선택과 선택 순서뿐(정체성 판정에는 안 쓴다).
 const REISSUE_ALBUM_RE = /remaster|deluxe|anniversary|reissue|expanded|legacy/i
 const COMPILATION_ALBUM_RE =
-  /best|greatest|hits|singles|collection|anthology|soundtrack|live/i
-
-// --- Conservative canonicalization -------------------------------------------
-// artist+title-exact까지 통과했는데 album 또는 year에서 떨어진 후보는, LLM이
-// "곡은 맞고 표기만 틀린" 가능성이 높다. 조건을 좁게 걸어 후보의 canonical
-// album/year로 자동 수락한다(추가 Spotify 콜 0 — 이미 받은 페이지 안에서 판단):
-//   - album 구제: 후보 연도가 주장 ±2 안 + 앨범이 라이브/방송/트리뷰트 계열
-//     아님 + 비컴필 후보만 + pool 내 재생시간이 한 클러스터(±10s)일 때 최조기.
-//   - year 구제: album은 이미 부분일치 + 후보 연도가 주장보다 이른 경우만
-//     (재녹음은 항상 나중이므로 이 방향은 구조적으로 안전) + Δ≤6.
-// 위양성 잔여: 같은 아티스트가 근접 연도에 같은 제목의 다른 곡을 낸 케이스 —
-// duration 클러스터 가드가 1차 방어, 실측은 pipeline_stats.canonicalized로.
+  /best|greatest|hits|singles|collection|anthology|soundtrack|essential|recordings|classics|ultimate|definitive|complete|retrospective|golden|\bvol\b|\bvol\./i
+// 다른 녹음일 가능성이 높은 앨범(라이브/방송/카라오케/트리뷰트) — 에디션 선택에서
+// 제외. LLM이 그 앨범명을 직접 댄 경우(album 일치)에는 물론 통과한다.
 const LIVEISH_ALBUM_RE =
-  /live|concert|unplugged|sessions?|radio|bbc|mtv|karaoke|tribute|made famous/i
-const REPAIR_DURATION_SPREAD_MS = 10_000
+  /live|concert|unplugged|sessions?|radio|bbc|mtv|karaoke|tribute|made famous|broadcast|bootleg|a\s?cappella|acapella|instrumental|\bcovers?\b|in the style of|lullab|music box|8[- ]?bit|arr\.? for|arranged for|orchestral|symphonic|\(\s*\d{4}\s*[-–]\s*\d{4}\s*\)/i
+// 그레이마켓 컴필("Essential Classics, Vol. 745" 류) — 에디션 선택에서 제외.
+const JUNK_ALBUM_RE = /\bvol(?:ume)?\.?\s*\d{3,}|essential classics/i
 
-type RepairEntry = {
-  cand: SpotifyTrackWithPopularity
-  credit: { id: string; name: string }
-  candYear: number
-}
-
-type RepairSink = { album: RepairEntry[]; year: RepairEntry[] }
-
-/** 구제 풀에서 안전한 후보 하나를 고른다 — 실패 시 null(구제 포기). */
-function chooseRepair(pool: RepairEntry[]): RepairEntry | null {
-  const clean = pool.filter(
-    (e) => !COMPILATION_ALBUM_RE.test(e.cand.album?.name ?? '')
+function isCompLike(cand: SpotifyTrackWithPopularity): boolean {
+  const name = cand.album?.name ?? ''
+  return (
+    cand.album?.album_type === 'compilation' ||
+    COMPILATION_ALBUM_RE.test(name) ||
+    REISSUE_ALBUM_RE.test(name)
   )
-  if (clean.length === 0) return null
-  const durations = clean.map((e) => e.cand.duration_ms)
-  if (Math.max(...durations) - Math.min(...durations) > REPAIR_DURATION_SPREAD_MS) {
-    // 재생시간이 갈라진다 = 동명이곡/다른 편집 가능성 — 자동 수락 금지.
-    return null
-  }
-  return clean.slice().sort(
-    (a, b) => a.candYear - b.candYear || b.cand.popularity - a.cand.popularity
-  )[0]
 }
+const isLiveish = (cand: SpotifyTrackWithPopularity) =>
+  LIVEISH_ALBUM_RE.test(cand.album?.name ?? '')
 
 type VerifyFail = Extract<VerifyResult, { ok: false }>
 
@@ -390,12 +391,279 @@ function containsPhrase(hay: string, needle: string): boolean {
   return ` ${hay} `.includes(` ${needle} `)
 }
 
+// --- Title forms --------------------------------------------------------------
+// 제목 게이트는 여전히 "정확 일치"다. 완화는 두 가지뿐이고 둘 다 결정적이다:
+//   (1) 부제: 한쪽에만 붙은 괄호/콜론 부제를 뗀 기본형과 다른 쪽 전체형이 같으면
+//       같은 곡("Breathe" = "Breathe (In the Air)", "Gloria" = "Gloria: In Excelsis Deo",
+//       "(They Long To Be) Close To You" = "Close to You"). 기본형끼리는 비교하지
+//       않는다 — "Song (Part 1)" vs "Song (Part 2)"가 "song"으로 만나면 안 되므로.
+//       다른 트랙/다른 녹음을 뜻하는 부제(reprise·part·live·remix·숫자…)는 떼지 않는다.
+//   (2) 철자: in'/ing 접미 접기("Thinkin"="Thinking", "Lightnin'"="Lightning") —
+//       어근 4자 이상에서만(thing/string/bring 같은 짧은 단어는 건드리지 않는다).
+// 편집거리류 퍼지 매칭은 쓰지 않는다 — "Run"이 "Run Away"로 통과하는 문이 열린다.
+const SUBTITLE_KEEP_RE =
+  /\b(reprise|intro|outro|interlude|prelude|skit|part|pt|no|op|vol|chapter|movement|act|version|ver|edit|mix|remix|dub|demo|live|acoustic|instrumental|cover|take|alt|alternate|remaster(?:ed)?|mono|stereo|feat|featuring|ft|with|i{1,3}|iv|vi{0,3}|ix|x)\b|\d/i
+
+const foldIng = (key: string) => key.replace(/\b(\p{L}{4,})ing\b/gu, '$1in')
+
+type TitleForms = {
+  /** 전체형 키들: [base, &→and] */
+  full: string[]
+  /** 부제를 뗀 기본형 키들(없으면 빈 배열) */
+  base: string[]
+}
+
+function subtitleBase(stripped: string): string | null {
+  const okTail = (inner: string) =>
+    inner.trim() && !inner.includes(' / ') && !VARIANT_NOISE_RE.test(inner) && !SUBTITLE_KEEP_RE.test(inner)
+  // 뒤 괄호 부제
+  let m = stripped.match(/^(.*\S)\s*[([]([^)\]]+)[)\]]\s*$/u)
+  if (m && okTail(m[2])) return m[1]
+  // 앞 괄호 부제
+  m = stripped.match(/^\s*[([]([^)\]]+)[)\]]\s*(\S.*)$/u)
+  if (m && okTail(m[1])) return m[2]
+  // 콜론 부제 ("Gloria: In Excelsis Deo") — 콜론 뒤에 공백이 있을 때만(시각 "12:34"·"Ep.1:Title" 회피)
+  m = stripped.match(/^(.*\S)\s*:\s+(\S.*)$/u)
+  if (m && okTail(m[2])) return m[1]
+  return null
+}
+
+function titleForms(raw: string): TitleForms {
+  const stripped = stripVersionNoise(raw)
+  const keys = (s: string) => [normalizeForMatch(s), normalizeForMatchAnd(s)].filter(Boolean)
+  const full = keys(stripped)
+  const b = subtitleBase(stripped)
+  const base = b ? keys(b).filter((k) => !full.includes(k)) : []
+  return { full, base }
+}
+
+/** 제목 일치 판정 — 정확 → 부제 → 철자 순으로 시도하고 어떤 완화가 필요했는지 돌려준다. */
+function titleMatch(claim: TitleForms, cand: TitleForms): RelaxKind[] | null {
+  const meets = (a: string[], b: string[]) => a.some((k) => b.includes(k))
+  if (meets(claim.full, cand.full)) return []
+  if (meets(claim.full, cand.base) || meets(claim.base, cand.full)) return ['title_subtitle']
+  const f = (xs: string[]) => xs.map(foldIng)
+  const cf = { full: f(claim.full), base: f(claim.base) }
+  const df = { full: f(cand.full), base: f(cand.base) }
+  if (meets(cf.full, df.full)) return ['title_spelling']
+  if (meets(cf.full, df.base) || meets(cf.base, df.full)) return ['title_subtitle', 'title_spelling']
+  return null
+}
+
+// --- Artist forms -------------------------------------------------------------
+// 아티스트 게이트: 주장 표기의 변형들을 만들어 후보 크레딧과 **정확 일치**시킨다
+// (원형 / feat-꼬리 제거 / 병기 괄호 스플릿 / "X & The Y" 접속 꼬리 제거 / 공백 접합).
+// 그 위에 두 완화 게이트:
+//   contains — 2토큰 이상 구가 크레딧에 통째로 들어 있거나(주장 "Elvis Costello" ⊂ 크레딧
+//              "Elvis Costello & The Attractions", "ODD EYE CIRCLE" ⊂ "LOOΠΔ / ODD EYE CIRCLE"),
+//              2토큰 이상 크레딧이 주장에 통째로 들어 있는 경우("Jimi Hendrix" ⊂ "The Jimi Hendrix
+//              Experience"). 단일 토큰은 안 한다("Prince" ⊂ "Prince Royce" 류 위양성).
+//   entity   — Spotify 아티스트 검색으로 주장을 엔티티 ID로 풀고 크레딧 ID로 일치.
+//              로마자 표기 클래스("이소라" → Lee Sora)의 정답 경로. 검색 결과 상위 5 중
+//              이름이 위 규칙으로 맞는 것 + (비라틴 문자 주장이면) 1위. 실패 뒤에만 1콜.
+type ArtistWants = {
+  exact: Set<string>
+  exactAnd: Set<string>
+  joined: Set<string>
+  contains: string[]
+  containsAnd: string[]
+  ids: Set<string>
+}
+
+const joinedKey = (s: string) => normalizeForMatch(s).replace(/ /g, '')
+const joinable = (s: string) => {
+  const tokens = normalizeForMatch(s).split(' ')
+  return tokens.length >= 2 && tokens.every((t) => t.length >= 2)
+}
+const tokenCount = (k: string) => (k ? k.split(' ').length : 0)
+
+function artistClaimForms(artist: string): Set<string> {
+  const claimForms = new Set<string>([artist])
+  const strippedClaim = artist.replace(/\s+(?:feat\.?|featuring)\s+.+$/i, '')
+  if (strippedClaim !== artist) claimForms.add(strippedClaim)
+  for (const form of [...claimForms]) {
+    // feat-꼬리가 남아있는 원형은 스플릿하지 않는다 — "X feat. Z (Y)"의
+    // 괄호는 featured 크레딧 쪽 별칭일 수 있어 오확장 위험(codex 리뷰).
+    if (/\s+(?:feat\.?|featuring)\s+/i.test(form)) continue
+    const m = form.match(/^(.+?)\s*[(（]([^)）]+)[)）]$/)
+    if (m) {
+      const outer = m[1].trim()
+      const inner = m[2].trim()
+      if (outer && inner && !/^(?:feat\.?|featuring|ft\.?|with)\b/i.test(inner)) {
+        claimForms.add(outer)
+        claimForms.add(inner)
+      }
+    }
+  }
+  // 접속 꼬리 제거: "Elvis Costello & The Attractions" → "Elvis Costello",
+  // "George Thorogood and The Destroyers" → "George Thorogood". 남는 쪽이
+  // 2토큰 이상일 때만("Ike & Tina Turner" → "Ike"는 만들지 않는다).
+  for (const form of [...claimForms]) {
+    const m = form.match(/^(.+?)\s+(?:&|and|with|x|×|\+)\s+(?:the|his|her|los|las|le|la|die|der)\b.*$/i)
+    if (m && tokenCount(normalizeForMatch(m[1])) >= 2) claimForms.add(m[1].trim())
+  }
+  return claimForms
+}
+
+function buildArtistWants(artist: string, ids: Iterable<string> = []): ArtistWants {
+  const forms = artistClaimForms(artist)
+  const exact = new Set([...forms].map(normalizeForMatch))
+  const exactAnd = new Set([...forms].map(normalizeForMatchAnd))
+  const joined = new Set([...forms].filter(joinable).map(joinedKey))
+  const contains = [...exact].filter((k) => tokenCount(k) >= 2)
+  const containsAnd = [...exactAnd].filter((k) => tokenCount(k) >= 2)
+  return { exact, exactAnd, joined, contains, containsAnd, ids: new Set(ids) }
+}
+
+/** 후보 크레딧 중 주장과 맞는 것 하나 (정확 → contains → entity 순). */
+// 포함 일치의 세기. strong = 주장이 크레딧의 머리(접속어/밴드 접미가 뒤따름)거나
+// " / "로 나뉜 부분 하나("LOOΠΔ / ODD EYE CIRCLE"). weak = 그 밖의 포함(주장이 크레딧
+// 중간·끝에 있음 — "DJ Buddy Holly" ⊃ "Buddy Holly", "Red Hot Chilli Pipers and Jack White"
+// ⊃ "Jack White" — 또는 역포함 "The Jimi Hendrix Experience" ⊃ "Jimi Hendrix"). weak는
+// LLM이 댄 album까지 일치할 때만 정체성으로 인정한다(에디션 선택에는 안 쓴다).
+const CREDIT_CONNECTOR_RE =
+  /^(?:and|the|with|feat|featuring|ft|x|vs|y|e|et|und|his|her|band|experience|trio|quartet|quintet|sextet|orchestra|group|ensemble|singers|choir|players|all|allstars|all-stars|big)\b/i
+
+function containKind(creditRaw: string, creditNorm: string, creditAnd: string, wants: ArtistWants): 'strong' | 'weak' | null {
+  // strong: " / " 분리 부분과 정확 일치
+  if (creditRaw.includes(' / ')) {
+    for (const part of creditRaw.split(' / ')) {
+      const p = normalizeForMatch(part)
+      if (wants.exact.has(p) || wants.exactAnd.has(normalizeForMatchAnd(part))) return 'strong'
+    }
+  }
+  const forwardOn = (hay: string, keys: string[]): 'strong' | 'weak' | null => {
+    let out: 'strong' | 'weak' | null = null
+    for (const k of keys) {
+      if (!containsPhrase(hay, k)) continue
+      if (hay.startsWith(k + ' ') && CREDIT_CONNECTOR_RE.test(hay.slice(k.length + 1))) return 'strong'
+      out = 'weak'
+    }
+    return out
+  }
+  const f1 = forwardOn(creditNorm, wants.contains)
+  if (f1 === 'strong') return 'strong'
+  const f2 = forwardOn(creditAnd, wants.containsAnd)
+  if (f2 === 'strong') return 'strong'
+  if (f1 || f2) return 'weak'
+  const reverse =
+    tokenCount(creditNorm) >= 2 &&
+    ([...wants.exact].some((k) => containsPhrase(k, creditNorm)) ||
+      [...wants.exactAnd].some((k) => containsPhrase(k, creditAnd)))
+  return reverse ? 'weak' : null
+}
+
+function findCredit(
+  cand: SpotifyTrackWithPopularity,
+  wants: ArtistWants
+): { credit: { id: string; name: string }; relaxed: RelaxKind[]; weak: boolean } | null {
+  for (const a of cand.artists) {
+    const n = normalizeForMatch(a.name)
+    if (
+      wants.exact.has(n) ||
+      wants.exactAnd.has(normalizeForMatchAnd(a.name)) ||
+      (wants.joined.size > 0 && wants.joined.has(joinedKey(a.name))) ||
+      (joinable(a.name) && wants.exact.has(joinedKey(a.name)))
+    ) {
+      return { credit: a, relaxed: [], weak: false }
+    }
+  }
+  if (wants.ids.size > 0) {
+    for (const a of cand.artists) {
+      if (wants.ids.has(a.id)) return { credit: a, relaxed: ['artist_entity'], weak: false }
+    }
+  }
+  let weakHit: { id: string; name: string } | null = null
+  for (const a of cand.artists) {
+    const kind = containKind(a.name, normalizeForMatch(a.name), normalizeForMatchAnd(a.name), wants)
+    if (kind === 'strong') return { credit: a, relaxed: ['artist_contains'], weak: false }
+    if (kind === 'weak' && !weakHit) weakHit = a
+  }
+  if (weakHit) return { credit: weakHit, relaxed: ['artist_contains'], weak: true }
+  return null
+}
+
+// --- Artist entity resolution ------------------------------------------------
+type ResolvedArtists = { ids: string[]; names: string[] }
+const ENTITY_CACHE_MAX = 500
+const entityCache = new Map<string, ResolvedArtists>()
+const NON_LATIN_RE = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Thai}\p{Script=Arabic}]/u
+const ENTITY_MIN_FOLLOWERS = 300
+
+/**
+ * 주장 아티스트 표기 → Spotify 아티스트 엔티티. 아티스트 검색 상위 5 중
+ * 이름이 정확/포함 규칙으로 맞는 것 전부 + 비라틴 문자 주장이면 1위(팔로워 하한).
+ * 실패해도 throw하지 않는다(빈 결과). 프로세스 캐시.
+ */
+async function resolveArtistEntities(
+  artist: string,
+  signal?: AbortSignal
+): Promise<ResolvedArtists> {
+  const key = normalizeForMatch(artist)
+  const hit = entityCache.get(key)
+  if (hit) return hit
+  const wants = buildArtistWants(artist)
+  let out: ResolvedArtists = { ids: [], names: [] }
+  try {
+    const resp = await spotifyFetch<{
+      artists: {
+        items: { id: string; name: string; popularity?: number; followers?: { total?: number } }[]
+      }
+    }>(`/v1/search?q=${encodeURIComponent(artist)}&type=artist&limit=5`, { signal })
+    const items = resp?.artists.items ?? []
+    // 비라틴 문자가 2자 이상일 때만 1위를 신뢰한다 — "J연" 같은 한 글자 표기는 아티스트 검색이
+    // 엉뚱한 인기 엔티티(YEONJUN)를 1위로 돌려준다(제목 게이트가 막아주지만 보충 목록이 오염된다).
+    const nonLatin = (artist.match(new RegExp(NON_LATIN_RE.source, 'gu')) ?? []).length >= 2
+    items.forEach((a, i) => {
+      const n = normalizeForMatch(a.name)
+      const nAnd = normalizeForMatchAnd(a.name)
+      const nameOk =
+        wants.exact.has(n) ||
+        wants.exactAnd.has(nAnd) ||
+        (wants.joined.size > 0 && wants.joined.has(joinedKey(a.name))) ||
+        wants.contains.some((k) => containsPhrase(n, k)) ||
+        wants.containsAnd.some((k) => containsPhrase(nAnd, k)) ||
+        (tokenCount(n) >= 2 && [...wants.exact].some((k) => containsPhrase(k, n)))
+      const topNonLatin =
+        i === 0 && nonLatin && (a.followers?.total ?? 0) >= ENTITY_MIN_FOLLOWERS
+      if (nameOk || topNonLatin) {
+        out.ids.push(a.id)
+        out.names.push(a.name)
+      }
+    })
+  } catch {
+    out = { ids: [], names: [] }
+  }
+  if (entityCache.size >= ENTITY_CACHE_MAX) {
+    const oldest = entityCache.keys().next().value
+    if (oldest !== undefined) entityCache.delete(oldest)
+  }
+  entityCache.set(key, out)
+  return out
+}
+
+// --- Match rule ----------------------------------------------------------------
+/** 정체성(artist+title)은 통과했지만 album/year가 주장과 다른 후보 — 에디션 선택 풀. */
+type IdentityHit = {
+  cand: SpotifyTrackWithPopularity
+  credit: { id: string; name: string }
+  candYear: number | null
+  albumMatched: boolean
+  relaxed: RelaxKind[]
+}
+
+type MatchOk = {
+  hit: SpotifyTrackWithPopularity
+  credit: { id: string; name: string }
+  displayYear: number | null
+  relaxed: RelaxKind[]
+}
+
 /**
  * Apply the match rule to one page of search candidates. Pure; no upserts.
- * Gates in order: artist exact (against EVERY credit — a collab track whose
- * intended artist is the 2nd credit must not false-drop) → title exact
- * (version noise stripped) → album partial contains (token-boundary) →
- * year ±2 (with the reissue grace above).
+ * Gates in order: artist(정확 → contains → entity ID) → title(정확 → 부제 → 철자)
+ * → album partial contains (token-boundary) → year ±2 (reissue grace 포함).
+ * album/year에서 떨어진 후보는 `identSink`에 모아 호출자가 에디션 선택을 한다.
  * `credit` is the matched credit (drives artistId/artistName downstream);
  * `displayYear` is the year the caller should surface: the candidate's own
  * album year normally, the LLM's claimed original year when a reissue was
@@ -404,67 +672,10 @@ function containsPhrase(hay: string, needle: string): boolean {
 function matchCandidates(
   items: SpotifyTrackWithPopularity[],
   target: VerifyTarget,
-  // canonicalization 후보 수집처 (호출자가 tier 전체에 걸쳐 누적) — 없으면 수집 안 함.
-  repairSink?: RepairSink
-):
-  | {
-      hit: SpotifyTrackWithPopularity
-      credit: { id: string; name: string }
-      displayYear: number | null
-    }
-  | VerifyFail {
-  // 주장 artist의 표기 변형들 — 전부 **주장 측** 정규화이고 후보 크레딧은
-  // 절대 안 건드린다(stripVersionNoise와 같은 철학). 어떤 변형이든 후보
-  // 크레딧과 정확 일치해야 하므로 검증 완화가 아니다:
-  //   1) 원형
-  //   2) feat-꼬리 제거: "X feat. Y" → "X" ("with"는 실제 크레딧과, 단독
-  //      "ft."는 지명 "Ft. Worth"와 충돌해 제외)
-  //   3) 병기 스플릿: "조이 (Joy)" → "조이" / "Joy" — 3차 배치 실측(K-표기
-  //      병기가 크레딧 "JOY"와 불일치해 not_found)의 구제. feat 계열 괄호는
-  //      제외.
-  const claimForms = new Set<string>([target.artist])
-  const strippedClaim = target.artist.replace(
-    /\s+(?:feat\.?|featuring)\s+.+$/i,
-    ''
-  )
-  if (strippedClaim !== target.artist) claimForms.add(strippedClaim)
-  for (const form of [...claimForms]) {
-    // feat-꼬리가 남아있는 원형은 스플릿하지 않는다 — "X feat. Z (Y)"의
-    // 괄호는 featured 크레딧 쪽 별칭일 수 있어 오확장 위험(codex 리뷰).
-    // "X (Y) feat. Z"는 꼬리 제거형("X (Y)")이 스플릿을 받으므로 손실 없음.
-    if (/\s+(?:feat\.?|featuring)\s+/i.test(form)) continue
-    const m = form.match(/^(.+?)\s*[(（]([^)）]+)[)）]$/)
-    if (m) {
-      const outer = m[1].trim()
-      const inner = m[2].trim()
-      if (
-        outer &&
-        inner &&
-        !/^(?:feat\.?|featuring|ft\.?|with)\b/i.test(inner)
-      ) {
-        claimForms.add(outer)
-        claimForms.add(inner)
-      }
-    }
-  }
-  const baseWants = new Set([...claimForms].map(normalizeForMatch))
-  const andWants = new Set([...claimForms].map(normalizeForMatchAnd))
-  // 공백 접합 변형: 로마자 표기의 하이픈/띄어쓰기 분절 차("Lim Chang-jung" ↔
-  // 크레딧 "Lim Changjung", 4차 배치 실측)를 흡수한다. 문자 시퀀스 전체가
-  // 동일해야 하므로 정확 일치 원칙은 유지 — 아티스트 게이트에만 적용.
-  // 가드(codex 리뷰): 1자 토큰이 있으면 접합하지 않는다 — "will.i.am"이
-  // "will i am"→"william"으로 붕괴해 별개의 William 크레딧과 충돌하는
-  // 클래스 차단. 대상 클래스(음절 분절 로마자)는 토큰이 전부 2자+다.
-  const joined = (s: string) => normalizeForMatch(s).replace(/ /g, '')
-  const joinable = (s: string) => {
-    const tokens = normalizeForMatch(s).split(' ')
-    return tokens.length >= 2 && tokens.every((t) => t.length >= 2)
-  }
-  const joinedWants = new Set(
-    [...claimForms].filter(joinable).map(joined)
-  )
-  const wantTitle = normalizeForMatch(stripVersionNoise(target.track))
-  const wantTitleAnd = normalizeForMatchAnd(stripVersionNoise(target.track))
+  wants: ArtistWants,
+  identSink?: IdentityHit[]
+): MatchOk | VerifyFail {
+  const claimTitle = titleForms(target.track)
   const wantAlbum = normalizeForMatch(target.album)
   const wantAlbumAnd = normalizeForMatchAnd(target.album)
 
@@ -507,21 +718,24 @@ function matchCandidates(
     popularity: number
   } | null = null
 
+  // 정확 통과 후보를 모아 페이지 안에서 가장 깨끗한 판을 고른다: 제목에 벗겨낸 꼬리가 없는
+  // 후보(앨범 버전 "Tightrope (feat. Big Boi)")가 "- Big Boi Vocal Edit"/"- Radio Edit"보다 앞,
+  // 그다음 인기. Spotify 순서상 에디트/싱글판이 먼저 오는 일이 잦아서(2026-08-16 #250/#251).
+  const strictHits: (MatchOk & { clean: boolean; popularity: number })[] = []
+  const pushHit = (m: MatchOk) => {
+    const raw = m.hit.name
+    // clean = 대시 꼬리(" - Radio Edit", " - Remaster")가 없는 제목. 괄호 feat 표기는 정식 제목의 일부라 감점하지 않는다.
+    strictHits.push({ ...m, clean: !/\s+-\s+/.test(raw), popularity: m.hit.popularity })
+  }
   for (const cand of items) {
-    const credit = cand.artists.find(
-      (a) =>
-        baseWants.has(normalizeForMatch(a.name)) ||
-        andWants.has(normalizeForMatchAnd(a.name)) ||
-        (joinedWants.size > 0 && joinedWants.has(joined(a.name)))
-    )
-    if (!credit) {
-      const candTitle = normalizeForMatch(stripVersionNoise(cand.name))
-      const candTitleAnd = normalizeForMatchAnd(stripVersionNoise(cand.name))
+    const found = findCredit(cand, wants)
+    if (!found) {
+      const candForms = titleForms(cand.name)
       const firstArtist = cand.artists[0]?.name
       if (
         firstArtist &&
-        wantTitle &&
-        (candTitle === wantTitle || candTitleAnd === wantTitleAnd) &&
+        claimTitle.full.length &&
+        titleMatch(claimTitle, candForms) !== null &&
         !isNoiseCandidate(cand)
       ) {
         const candAlbum = normalizeForMatch(cand.album?.name ?? '')
@@ -546,38 +760,33 @@ function matchCandidates(
       }
       continue
     }
+    const { credit } = found
 
     const candYear = yearOf(cand.album?.release_date)
 
-    const candTitle = normalizeForMatch(stripVersionNoise(cand.name))
-    const candTitleAnd = normalizeForMatchAnd(stripVersionNoise(cand.name))
-    if (wantTitle && candTitle !== wantTitle && candTitleAnd !== wantTitleAnd) {
+    const titleRelax = claimTitle.full.length ? titleMatch(claimTitle, titleForms(cand.name)) : []
+    if (titleRelax === null) {
       failAt('title_mismatch', cand, candYear)
       continue
     }
+    const relaxed: RelaxKind[] = [...found.relaxed, ...titleRelax]
 
     const candAlbum = normalizeForMatch(cand.album?.name ?? '')
     const candAlbumAnd = normalizeForMatchAnd(cand.album?.name ?? '')
     const albumRaw = cand.album?.name ?? ''
     // partial contains in either direction (LLM may give shorter or longer),
     // but only at token boundaries — "war" ⊄ "warchild". &↔and는 변형쌍으로.
-    if (
-      wantAlbum &&
-      !containsPhrase(candAlbum, wantAlbum) &&
-      !containsPhrase(wantAlbum, candAlbum) &&
-      !containsPhrase(candAlbumAnd, wantAlbumAnd) &&
-      !containsPhrase(wantAlbumAnd, candAlbumAnd)
-    ) {
+    const albumMatched =
+      !wantAlbum ||
+      containsPhrase(candAlbum, wantAlbum) ||
+      containsPhrase(wantAlbum, candAlbum) ||
+      containsPhrase(candAlbumAnd, wantAlbumAnd) ||
+      containsPhrase(wantAlbumAnd, candAlbumAnd)
+    if (!albumMatched) {
       failAt('album_mismatch', cand, candYear)
-      // album 구제 후보: artist+title은 맞고 연도도 ±2인데 앨범명만 다른 경우.
-      if (
-        repairSink &&
-        candYear !== null &&
-        Math.abs(candYear - target.year) <= 2 &&
-        !LIVEISH_ALBUM_RE.test(albumRaw)
-      ) {
-        repairSink.album.push({ cand, credit, candYear })
-      }
+      // weak 포함 일치(주장이 크레딧 중간/끝, 역포함)는 album까지 맞을 때만 정체성이다 —
+      // "DJ Buddy Holly"·피처링 커버가 에디션 선택으로 새는 문을 막는다.
+      if (!found.weak) identSink?.push({ cand, credit, candYear, albumMatched: false, relaxed })
       continue
     }
 
@@ -588,22 +797,23 @@ function matchCandidates(
         !COMPILATION_ALBUM_RE.test(albumRaw)
       if (!graceableReissue) {
         failAt('year_mismatch', cand, candYear)
-        // year 구제 후보: album까지 맞고 후보 연도가 주장보다 이른 경우만
-        // (재녹음은 항상 나중 — 이 방향은 구조적으로 안전) + Δ≤6.
-        if (
-          repairSink &&
-          candYear < target.year &&
-          target.year - candYear <= 6 &&
-          !LIVEISH_ALBUM_RE.test(albumRaw)
-        ) {
-          repairSink.year.push({ cand, credit, candYear })
-        }
+        identSink?.push({ cand, credit, candYear, albumMatched: true, relaxed })
         continue
       }
-      return { hit: cand, credit, displayYear: target.year }
+      pushHit({ hit: cand, credit, displayYear: target.year, relaxed })
+      continue
     }
 
-    return { hit: cand, credit, displayYear: candYear }
+    pushHit({ hit: cand, credit, displayYear: candYear, relaxed })
+  }
+  if (strictHits.length > 0) {
+    const best = strictHits.sort(
+      (x, y) =>
+        x.relaxed.length - y.relaxed.length ||
+        Number(y.clean) - Number(x.clean) ||
+        y.popularity - x.popularity
+    )[0]
+    return { hit: best.hit, credit: best.credit, displayYear: best.displayYear, relaxed: best.relaxed }
   }
 
   // Attach the repair hint only when the failure IS artist-stage: a deeper
@@ -625,18 +835,107 @@ function matchCandidates(
   return bestFail
 }
 
+// --- Edition selection ---------------------------------------------------------
+// 정체성(artist+title)은 확인됐는데 주장한 album/year와 다른 후보들만 남았을 때,
+// 거절하는 대신 어떤 에디션을 틀지 고른다. 할루시네이션 노출 금지가 지키는 건
+// "그 곡이 실재하고 LLM이 뜻한 곡인가"이고, album/year는 LLM의 메타데이터 기억이라
+// 틀려도 곡의 정체성이 흔들리지 않는다(2026-08-16 실측: 탈락의 절반 이상이 이 클래스 —
+// 1940~60년대 싱글·사후 컴필·OST 전용 곡은 "첫 정규 앨범 + 오리지널 연도"로는
+// 구조적으로 통과가 불가능했다). 순서:
+//   (a) album 일치·연도만 다름 → 수락(year_grace).
+//   (b) 그 밖의 에디션 — 1st 크레딧·비라이브·비정크만 놓고, 정확 일치 후보 우선 → 인기(Spotify
+//       popularity) → album 타입(album>single>기타) → |Δ| 순으로 하나(edition / 컴필이면 edition_comp).
+//       인기를 앞세우는 이유: 같은 제목의 여러 판 중 사람들이 실제로 트는 판이 그 곡의 정본에
+//       가장 가깝고, 무명 아카펠라 편곡·그레이 컴필이 정규판을 이기지 못하게 하기 위해서다.
+//   표시 연도: 컴필/리이슈거나 주장보다 10년 이상 늦은 판이면 주장(오리지널) 연도, 아니면 후보
+//   연도(LLM 연도 오기로 본다). 컴필은 주장 연도 ≤ 후보 연도+2 일 때만(더 이른 컴필은 다른 곡).
+// 2nd 크레딧 콜라보와 weak 포함 일치는 (b)에서 제외 — 피처링 커버("Playing For Change feat. X")·
+// "DJ Buddy Holly"가 원곡 대신 뜨는 문을 막는다. 라이브/방송/카라오케/연도범위 아카이브 앨범 제외.
+// 잔여 위험: 제목이 같은 재녹음(같은 아티스트, 다른 시기)이 정규판 대신 뜨는 것 —
+// pipeline_stats.verify.relaxed로 세고 문제 클래스가 보이면 조인다.
+const YEAR_GRACE_ORIGINAL_DELTA = 10
+
+function chooseEdition(
+  pool: IdentityHit[],
+  target: VerifyTarget
+): (MatchOk & { canonicalized: 'album' | 'year' }) | null {
+  const delta = (h: IdentityHit) =>
+    h.candYear === null ? Number.POSITIVE_INFINITY : Math.abs(h.candYear - target.year)
+  const firstCredit = (h: IdentityHit) => h.cand.artists[0]?.id === h.credit.id
+  const displayYear = (h: IdentityHit) => {
+    const cy = h.candYear
+    if (cy === null) return null
+    const showClaimed =
+      target.year < cy && (isCompLike(h.cand) || cy - target.year >= YEAR_GRACE_ORIGINAL_DELTA)
+    return showClaimed ? target.year : cy
+  }
+
+  // (a) album 일치
+  const a = pool
+    .filter((h) => h.albumMatched)
+    .sort(
+      (x, y) =>
+        x.relaxed.length - y.relaxed.length ||
+        Number(isLiveish(x.cand)) - Number(isLiveish(y.cand)) ||
+        delta(x) - delta(y) ||
+        y.cand.popularity - x.cand.popularity
+    )[0]
+  if (a) {
+    return {
+      hit: a.cand,
+      credit: a.credit,
+      displayYear: displayYear(a),
+      relaxed: [...a.relaxed, 'year_grace'],
+      canonicalized: 'year',
+    }
+  }
+
+  // (b) 그 밖의 에디션
+  const typeRank = (h: IdentityHit) => {
+    const t = h.cand.album?.album_type
+    return t === 'album' ? 0 : t === 'single' ? 1 : 2
+  }
+  const b = pool
+    .filter(
+      (h) =>
+        firstCredit(h) &&
+        !isLiveish(h.cand) &&
+        !JUNK_ALBUM_RE.test(h.cand.album?.name ?? '') &&
+        (!isCompLike(h.cand) || h.candYear === null || target.year <= h.candYear + 2)
+    )
+    .sort(
+      (x, y) =>
+        x.relaxed.length - y.relaxed.length ||
+        y.cand.popularity - x.cand.popularity ||
+        typeRank(x) - typeRank(y) ||
+        delta(x) - delta(y)
+    )[0]
+  if (b) {
+    return {
+      hit: b.cand,
+      credit: b.credit,
+      displayYear: displayYear(b),
+      relaxed: [...b.relaxed, isCompLike(b.cand) ? 'edition_comp' : 'edition'],
+      canonicalized: 'album',
+    }
+  }
+  return null
+}
+
 /**
  * Verify an LLM-proposed (artist, track, album, year) tuple actually exists on
- * Spotify. Match rule: artist name exact (after normalize), album name partial
- * contains (after normalize), release year within ±2.
+ * Spotify.
  *
- * Two-tier search: the strict field-filtered query first; if it yields zero
- * candidates *by that artist* (field filters are brittle around punctuation
- * and parenthesized subtitles), one relaxed free-text query. The match rule
- * itself never relaxes — only candidate retrieval does.
+ * 정체성 게이트(artist + title)는 정확 일치가 원칙이고 완화는 결정적 규칙 몇 개뿐
+ * (RELAX_KINDS 참조). album/year는 정체성이 확인된 뒤 "어떤 에디션을 틀지"의 문제라
+ * 주장과 다르면 거절하지 않고 chooseEdition으로 고른다(canonicalized/relaxed로 계측).
  *
- * Returns the canonical Spotify track (+ upserts artist/track rows) on match,
- * a typed failure (with the nearest same-artist candidate when known) on
+ * Retrieval tiers: strict field-filtered query → relaxed free-text → (album 불일치면)
+ * album 필드 rescue → (아티스트를 못 찾았으면) 아티스트 엔티티 해석 + 재검색 1회.
+ * 각 tier는 잔여 시간(deadlineMs)이 있을 때만 돈다.
+ *
+ * Returns the canonical Spotify track (+ upserts artist/track rows unless dryRun)
+ * on match, a typed failure (with the nearest same-artist candidate when known) on
  * mismatch. Throws on Spotify infra errors (429/5xx/timeout) — the caller
  * distinguishes those from "track doesn't exist".
  */
@@ -645,11 +944,13 @@ export async function verifyTrack(
   opts?: {
     signal?: AbortSignal
     /** Absolute epoch-ms cap (the curator hard cap). The extra tiers
-     * (relaxed query, album rescue) each cost up to one 10s request in the
-     * worst case, so they only run while enough runway remains — a supplement
-     * pass late in the budget degrades to single-tier verification instead of
-     * blowing the cap. */
+     * (relaxed query, album rescue, entity) each cost up to one 10s request in
+     * the worst case, so they only run while enough runway remains — a
+     * supplement pass late in the budget degrades to single-tier verification
+     * instead of blowing the cap. */
     deadlineMs?: number
+    /** true면 통과해도 DB upsert를 하지 않는다 — scripts/verify-regress.ts(회귀 픽스처)용. */
+    dryRun?: boolean
   }
 ): Promise<VerifyResult> {
   const runway = (needMs: number) =>
@@ -669,29 +970,31 @@ export async function verifyTrack(
   }
 
   const acceptHit = async (
-    cand: SpotifyTrackWithPopularity,
-    credit: { id: string; name: string },
-    displayYear: number | null,
+    m: MatchOk,
     canonicalized?: 'album' | 'year'
   ): Promise<VerifyResult> => {
+    const cand = m.hit
     // Match. Upsert artist BEFORE track — tracks.artist_id has a FK to
     // artists.id, so these two writes must stay ordered (parallelizing them
     // risks the track insert hitting the FK before the artist row commits).
     // NOTE: the DB stays canonical (tracks.artist_id = first credit via
     // upsert.ts); only the returned VerifiedTrack carries the matched credit.
-    await upsertArtistsFromTracks([cand])
-    await upsertTracks([cand])
+    if (!opts?.dryRun) {
+      await upsertArtistsFromTracks([cand])
+      await upsertTracks([cand])
+    }
     return {
       ok: true,
       ...(canonicalized ? { canonicalized } : {}),
+      ...(m.relaxed.length ? { relaxed: [...new Set(m.relaxed)] } : {}),
       track: {
         id: cand.id,
         name: cand.name,
-        artistId: credit.id,
-        artistName: credit.name,
+        artistId: m.credit.id,
+        artistName: m.credit.name,
         allArtistIds: cand.artists.map((a) => a.id),
         album: cand.album?.name ?? '',
-        year: displayYear,
+        year: m.displayYear,
         spotifyUrl: cand.external_urls?.spotify ?? null,
         previewUrl: cand.preview_url ?? null,
         // Same selection as upsert.ts: index 1 is ~300px (640/300/64), the
@@ -719,15 +1022,19 @@ export async function verifyTrack(
     }
   }
 
-  // Canonicalization repair candidates accumulate across every tier so the
-  // final decision sees the full pool (duration-cluster guard needs that).
-  const repairSink: RepairSink = { album: [], year: [] }
+  const wants = buildArtistWants(target.artist)
+  // 정체성 통과·표기 불일치 후보는 tier 전체에 걸쳐 모은다(에디션 선택은 풀 전체를 본다).
+  const identSink: IdentityHit[] = []
+  // 이미 받은 페이지 — 엔티티 해석 뒤 재판정에 재사용(추가 콜 0).
+  const pages: SpotifyTrackWithPopularity[][] = []
+  const seenIds = new Set<string>()
 
   for (let tier = 0; tier < queries.length; tier++) {
     if (tier > 0 && !runway(TIER_RUNWAY_MS)) break
     const items = await searchCandidates(queries[tier])
-    const res = matchCandidates(items, target, repairSink)
-    if ('hit' in res) return acceptHit(res.hit, res.credit, res.displayYear)
+    pages.push(items)
+    const res = matchCandidates(items, target, wants, identSink)
+    if ('hit' in res) return acceptHit(res)
     keepDeeper(res)
 
     // The relaxed tier only helps when the strict query couldn't surface the
@@ -746,21 +1053,104 @@ export async function verifyTrack(
     const items = await searchCandidates(
       `track:"${dq(target.track)}" artist:"${dq(target.artist)}" album:"${dq(target.album)}"`
     )
-    const res = matchCandidates(items, target, repairSink)
-    if ('hit' in res) return acceptHit(res.hit, res.credit, res.displayYear)
+    pages.push(items)
+    const res = matchCandidates(items, target, wants, identSink)
+    if ('hit' in res) return acceptHit(res)
     keepDeeper(res)
   }
 
-  // Conservative canonicalization — only after the claimed metadata failed
-  // every tier (claimed-album rescue included), and only for the stage the
-  // failure actually reached. displayYear는 canonical(후보) 연도.
-  if (bestFail.reason === 'album_mismatch') {
-    const pick = chooseRepair(repairSink.album)
-    if (pick) return acceptHit(pick.cand, pick.credit, pick.candYear, 'album')
-  } else if (bestFail.reason === 'year_mismatch') {
-    const pick = chooseRepair(repairSink.year)
-    if (pick) return acceptHit(pick.cand, pick.credit, pick.candYear, 'year')
+  // Entity tier: 아티스트를 문자열로는 못 맞췄다(not_found). Spotify 아티스트
+  // 검색으로 엔티티를 풀고(로마자·스타일 표기) 이미 받은 페이지를 ID 기준으로
+  // 재판정한다. 페이지에 그 엔티티의 후보가 하나도 없었으면 정식 이름으로 1회 재검색.
+  if (bestFail.reason === 'not_found' && runway(TIER_RUNWAY_MS)) {
+    const ent = await resolveArtistEntities(target.artist, opts?.signal)
+    if (ent.ids.length > 0) {
+      const wantsWithIds = buildArtistWants(target.artist, ent.ids)
+      const idSet = new Set(ent.ids)
+      const all: SpotifyTrackWithPopularity[] = []
+      for (const page of pages) {
+        for (const c of page) {
+          if (!seenIds.has(c.id)) {
+            seenIds.add(c.id)
+            all.push(c)
+          }
+        }
+      }
+      const res = matchCandidates(all, target, wantsWithIds, identSink)
+      if ('hit' in res) return acceptHit(res)
+      keepDeeper(res)
+      const hadEntityCandidate = all.some((c) => c.artists.some((a) => idSet.has(a.id)))
+      if (!hadEntityCandidate && runway(TIER_RUNWAY_MS)) {
+        const items = await searchCandidates(
+          `track:"${dq(target.track)}" artist:"${dq(ent.names[0])}"`
+        )
+        const res2 = matchCandidates(items, target, wantsWithIds, identSink)
+        if ('hit' in res2) return acceptHit(res2)
+        keepDeeper(res2)
+      }
+    }
   }
 
+  // Edition selection — 정체성은 확인됐고 album/year만 주장과 다른 후보 중에서 고른다.
+  const edition = chooseEdition(identSink, target)
+  if (edition) return acceptHit(edition, edition.canonicalized)
+
   return bestFail
+}
+
+// --- Artist catalog (supplement grounding) -------------------------------------
+export type ArtistCatalog = {
+  /** Spotify 크레딧 표기(가장 많이 나온 것) — 프롬프트에 "이 표기로 내라"의 근거 */
+  credit: string
+  /** 인기순 상위 곡 (제목 중복 제거) */
+  tracks: { title: string; album: string; year: number | null; popularity: number }[]
+}
+
+/**
+ * 주장 아티스트의 실제 Spotify 곡 목록(인기순 상위 N). 보충 콜 프롬프트에 넣어
+ * LLM이 제목 오기("Lucid"→"Lucid Dream")·영문 제목("파도"→"The Wave")을 실제 목록에서
+ * 고르게 하는 근거다. 검색 1회(+엔티티 해석 캐시 미스면 1회). 실패하면 null — 절대 throw 안 함.
+ * Spotify는 아티스트별 전곡 엔드포인트가 없어 `artist:` 필드 검색 50개로 근사한다
+ * (다작 아티스트의 딥컷은 빠질 수 있다 — 그래도 LLM이 틀리는 곡은 대개 알려진 곡이다).
+ */
+export async function fetchArtistCatalog(
+  artist: string,
+  opts?: { signal?: AbortSignal; limit?: number }
+): Promise<ArtistCatalog | null> {
+  const limit = opts?.limit ?? 30
+  try {
+    const [ent, resp] = await Promise.all([
+      resolveArtistEntities(artist, opts?.signal),
+      spotifyFetch<{ tracks: SpotifyPagedResponse<SpotifyTrackWithPopularity> }>(
+        `/v1/search?q=${encodeURIComponent(`artist:"${dq(artist)}"`)}&type=track&limit=50`,
+        { signal: opts?.signal }
+      ),
+    ])
+    const items = resp?.tracks.items ?? []
+    const wants = buildArtistWants(artist, ent.ids)
+    const byTitle = new Map<string, { title: string; album: string; year: number | null; popularity: number }>()
+    const creditCount = new Map<string, number>()
+    for (const c of items) {
+      const found = findCredit(c, wants)
+      if (!found || found.weak) continue
+      if (isNoiseCandidate(c) || isLiveish(c)) continue
+      creditCount.set(found.credit.name, (creditCount.get(found.credit.name) ?? 0) + 1)
+      const key = normalizeForMatch(stripVersionNoise(c.name))
+      const prev = byTitle.get(key)
+      if (!prev || c.popularity > prev.popularity) {
+        byTitle.set(key, {
+          title: c.name,
+          album: c.album?.name ?? '',
+          year: yearOf(c.album?.release_date),
+          popularity: c.popularity,
+        })
+      }
+    }
+    if (byTitle.size === 0) return null
+    const credit = [...creditCount.entries()].sort((a, b) => b[1] - a[1])[0][0]
+    const tracks = [...byTitle.values()].sort((a, b) => b.popularity - a.popularity).slice(0, limit)
+    return { credit, tracks }
+  } catch {
+    return null
+  }
 }
