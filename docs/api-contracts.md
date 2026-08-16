@@ -193,12 +193,11 @@ type SeedSummary = {
 - DB에서 curation + curation_tracks + tracks/artists 조인 로드.
 - 브레드크럼: `parent_curation_id` 체인을 따라 조상 표시.
 - 카테고리별 섹션 (빈 카테고리는 렌더하지 않음 — peer는 0일 때만 보충 트리거라 보충 실패 시 0이 될 수 있다).
-- 각 카드에 `sonic_link`, `link_dimensions` 칩, Spotify 외부 링크, 미리듣기(임베드),
+- 각 트랙 항목(`components/TrackEntry.tsx`)에 커버, `sonic_link`, `link_dimensions` 칩,
   디깅 버튼(진행 중엔 경과 초 표시).
-- 시드 히어로의 앨범 커버를 누르면 재생(`components/SeedCoverPlayer.tsx`, Spotify iFrame API로 임베드
-  컨트롤러를 만들어 `play()`/`togglePlay()`; preview_url은 신규 앱에 안 와서 HTML5 오디오는 못 쓴다). 재생 중엔
-  커버 링이 Spotify green이고 커버 아래 얇은 진행선이 흐른다. 임베드(재생바)는 **숨긴다**(DOM엔 화면 밖 1px로
-  유지 — 컨트롤러가 필요) 하고, 자동재생이 막혀 6초 안에 재생이 안 시작되거나 iFrame API 로드가 실패할 때만 드러낸다.
+- 재생은 임베드 **하나**가 맡는다(`components/player/PlayerProvider.tsx`). 시드 커버나 트랙 항목을
+  누르면 하단 독의 컨트롤러에 `loadEntity`로 곡을 갈아끼운다. preview_url은 신규 앱에 오지 않아
+  HTML5 오디오는 못 쓴다. 세부는 [design-system.md](design-system.md).
 
 ### 대기 UI (`components/CurationProgress.tsx`)
 

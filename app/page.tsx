@@ -28,7 +28,7 @@ export default async function Home() {
     <main className="min-h-screen px-8 py-8 max-w-[1440px] mx-auto">
       <div className="flex justify-between items-start mb-16">
         <div className="font-mono uppercase tracking-widest text-sm text-[color:var(--muted-foreground)]">
-          LINER <span style={{ color: 'var(--spotify-green)' }}>·</span> CHAT
+          LINER <span style={{ color: 'var(--mustard)' }}>·</span> CHAT
         </div>
       </div>
 

@@ -13,7 +13,7 @@
 
 이 앱은 **Spotify 로그인이 없다.** 모든 큐레이션은 고정 익명 사용자 `LOCAL_USER`(`lib/localUser.ts`, id=`'local'`)가 소유한다. Spotify 호출은 **앱 자체 토큰(Client Credentials)**으로 공개 카탈로그(Search/Track/Artist)만 읽는다 — 사용자 OAuth 토큰 없음.
 
-그 결과 **제거된 것**: 라이브러리 동기화, 모드 1(라이브러리 장르 탐색), 플레이리스트 저장, 라이브러리 기반 중복 제외, 라이브러리 기반 auto-seed. **남은 것**: 친족 큐레이션 + Spotify 검증 + 디깅 체인 + 미리듣기(임베드). 자세한 이력은 [docs/auth-flow.md](docs/auth-flow.md).
+그 결과 **제거된 것**: 라이브러리 동기화, 모드 1(라이브러리 장르 탐색), 플레이리스트 저장, 라이브러리 기반 중복 제외, 라이브러리 기반 auto-seed. **남은 것**: 친족 큐레이션 + Spotify 검증 + 디깅 체인 + 재생(하단 독의 임베드 1개). 자세한 이력은 [docs/auth-flow.md](docs/auth-flow.md).
 
 레거시 테이블(`users`/`auth_tokens`/`liked_tracks`/`top_tracks`/`plays`/`genre_signals`)은 **미사용 상태로 박제**(멀티유저 복원을 쉽게 하기 위함) — 로그인 제거 전환 자체에는 마이그레이션이 없었다. 활성 테이블은 이후 진화 가능: `curations.pipeline_stats`(jsonb, 관측 데이터)가 `0003` 마이그레이션으로 추가됨 ([docs/data-model.md](docs/data-model.md)).
 
@@ -54,7 +54,8 @@ spotify/
 │  ├─ page.tsx                   # 메인 (로그인 없음, 바로 채팅)
 │  ├─ curations/[id]/page.tsx
 │  └─ api/                       # 라우트 핸들러 (chat, curate)
-├─ components/                   # React 컴포넌트 (HomeChat=입력+곡 선택 목록+대기 UI, SeedCoverPlayer=커버 재생, CurationProgress)
+├─ components/                   # HomeChat=입력+곡 목록+대기, SeedHero=시드 커버 재생,
+│                                # TrackEntry=트랙 항목, player/PlayerProvider=임베드 1개+하단 독
 ├─ lib/
 │  ├─ spotify/                   # Spotify API 래퍼 (앱 토큰 = Client Credentials)
 │  ├─ localUser.ts               # 고정 익명 사용자 LOCAL_USER
@@ -81,6 +82,7 @@ spotify/
 - [docs/archetype-bench.md](docs/archetype-bench.md) — 원형(archetype) 일반화 벤치 (누출 자동 분리한 held-out·만능 픽 침입·typed category; 2026-08-15 수치는 무효 판정됨)
 - [docs/intent-prompt.md](docs/intent-prompt.md) — 의도 분류
 - [docs/api-contracts.md](docs/api-contracts.md) — API 계약
+- [docs/design-system.md](docs/design-system.md) — 팔레트·타이포·화면 구성·재생 구조 (2026-08-16 전면 개편)
 
 **폐지/역사 기록 (로그인 제거로 무효):**
 - [docs/auth-flow.md](docs/auth-flow.md) — 무엇이 왜 제거됐는지 기록
@@ -131,16 +133,19 @@ DB 작업 시 `DATABASE_URL`이 `.env.local`에 있어야 한다. drizzle.config
 - Route handler 시그니처, 동적 라우트 params, 캐시 동작 등이 14↔15↔16 사이 변경된 게 있음
 - 새 패턴을 작성하기 전 `node_modules/next/dist/docs/` 의 해당 가이드를 한 번 확인할 것
 
-## 디자인 규약 (Spotify × A24)
+## 디자인 규약
 
-- **다크 모드 only.** 라이트 모드 자동 적용 금지. `prefers-color-scheme` 무시.
-- **팔레트**: BG `#0B0B0E`/`#15151A`, FG `#F4EFE6`, teal `#3B6B73`, mustard `#C9A65D`, film-red `#A1342A`, Spotify green `#1DB954`.
-- **Spotify green은 ‘Spotify와 직접 연결되는 액션’ 한정**: Open in Spotify 링크, 미리듣기(임베드 플레이어) 재생 중 상태, **메인 채팅 입력의 focus underline** (질문이 Spotify-anchored flow로 흘러간다는 신호), **워드마크의 가운데 점** (브랜드 액센트, 정적). 다른 곳(칩·헤딩·body·border) 사용 금지. ※ "Save to Spotify" 버튼은 플레이리스트 저장 제거와 함께 사라졌다.
-- **폰트 변수**: `--font-display`(DM Serif Display), `--font-serif`(Playfair Display), `--font-sans`(Inter), `--font-mono`(JetBrains Mono), `--font-korean-serif`(Noto Serif KR), `--font-korean-sans`(Noto Sans KR). 새 폰트 추가 금지.
-- **사용 규칙**: 헤드라인·hero·lineage_notes 인용은 display/serif. 메타·날짜·ID·breadcrumb·칩 라벨은 mono. 한국어 본문(lineage_notes, sonic_link)은 `--font-korean-serif`. 한국어 chrome/버튼은 `--font-korean-sans`.
-- **필름 그레인**은 `body::before`에 fixed로 깔린 SVG. 추가 그레인/노이즈 합성 금지.
-- 칩은 transparent fill + 1px line. 채워진 칩 금지.
-- 에러는 모달 X. film-red 얇은 가로 스트립 + mono 한국어.
+본문은 [docs/design-system.md](docs/design-system.md). 아래는 어기면 안 되는 것만.
+
+- **다크 테마 하나.** 라이트 모드·`prefers-color-scheme` 지원 안 함.
+- **팔레트**: BG `#0B0B0E`/`#15151A`, FG `#F4EFE6`, teal `#3B6B73`, mustard `#C9A65D`, film-red `#A1342A`.
+- **강조는 mustard 하나.** 우리 UI에 초록(`#1DB954`)을 쓰지 않는다. 화면의 유일한 초록은 임베드 안의 재생 버튼이고 우리가 못 바꾼다.
+- **폰트 6종 고정**: display(DM Serif) / serif(Playfair) / sans(Inter) / mono(JetBrains Mono) / korean-serif(Noto Serif KR) / korean-sans(Noto Sans KR). 새 폰트 추가 금지. 헤드라인은 serif, 메타는 mono, 한국어 본문은 korean-serif.
+- **글자 크기는 짝수 px만, 최소 8px** (2026-08-16). 홀수(9·11·13·15·17px) 금지, clamp의 최소·최대값도 짝수. 쓰는 값은 8/10/12/14/16/18/20/24/26/48/72px이고 Tailwind `text-xs`·`text-sm`·`text-base`가 루트 16px 기준 12·14·16px로 떨어진다.
+- **필름 그레인**은 `body::before` 3%. 칩은 투명 배경 + 1px 테두리. 괘선은 페이드 그라디언트. 그림자는 시드 커버 한 곳뿐.
+- **임베드는 페이지당 하나**, 하단 독에 고정(`?theme=0`, 카드색 `#1F1F1F`, 높이 80px). 트랙 항목에 임베드를 넣지 않는다. 항목의 재생 버튼은 우리가 그리고 `EmbedController.loadEntity`로 그 하나를 갈아끼운다.
+- **카테고리 표시 이름**(내부 enum·DB·프롬프트는 그대로): influence=뿌리가 된 곡, peer=같은 시기의 곡, descendant=이어받은 곡, kinship=**멀리서 닮은 곡**. 화면에서 `친족`은 쓰지 않는다. mono 병기(`· KINSHIP 3`)와 kinship 앞 `the crossing`은 유지.
+- 에러는 모달 X. film-red 왼쪽 2px 선 + 옅은 배경.
 
 ## 스타일/관행
 

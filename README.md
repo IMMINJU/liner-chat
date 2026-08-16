@@ -50,8 +50,9 @@ pnpm dev                                    # http://localhost:3000 — 바로 �
 
 1. `/` — 로그인 없이 바로 채팅: `"Tame Impala Elephant 같은 거 추천해줘"`
    (조향도 됨: `"...같은 건데 더 깊고 안 알려진 걸로"`)
-2. 응답 — 큐레이터의 의도(lineage_notes) + 4 카테고리 트랙 카드(sonic_link, 연결 축 칩, 미리듣기)
-3. `/curations/[id]` — 큐레이션 상세 + **"🔍 이걸로 더 파보기"**로 디깅 체인
+2. 응답 — 큐레이터의 의도(lineage_notes) + 4 카테고리 트랙 목록(sonic_link, 연결 축 칩)
+3. `/curations/[id]` — 큐레이션 상세. 항목을 누르면 하단 독의 임베드 하나가 그 곡으로 바뀌고,
+   **"더 파보기"**로 디깅 체인이 이어진다
    (체인 상위 아티스트는 하위에서 자동 제외, 직전 여정이 다음 큐레이션의 컨텍스트가 된다)
 
 ## 문서 (경량 SDD)
@@ -63,13 +64,14 @@ pnpm dev                                    # http://localhost:3000 — 바로 �
 | 문서 | 무엇 |
 |------|------|
 | [docs/overview.md](docs/overview.md) | 왜/무엇 |
-| [docs/glossary.md](docs/glossary.md) | kinship, link_dimensions(8종), 카테고리(4종) |
+| [docs/glossary.md](docs/glossary.md) | kinship, link_dimensions(9종), 카테고리(4종·화면 표시 이름) |
 | [docs/curation-pipeline.md](docs/curation-pipeline.md) | 파이프라인 명세 — 검증 규칙·보충·도약 감사·관측·데이터 게이트 |
 | [docs/kinship-prompt.md](docs/kinship-prompt.md) | Sonnet 큐레이터 프롬프트 본문 + 설계 이력 |
 | [docs/intent-prompt.md](docs/intent-prompt.md) | Haiku 의도 분류 (depth/힌트 추출) |
 | [docs/data-model.md](docs/data-model.md) | DB 테이블 invariants + pipeline_stats |
 | [docs/api-contracts.md](docs/api-contracts.md) | 라우트 입출력 |
 | [docs/digging-chain.md](docs/digging-chain.md) | 디깅 체인 |
+| [docs/design-system.md](docs/design-system.md) | 팔레트·타이포·상세 페이지 구성·재생 구조 |
 
 **폐지/역사 기록** (로그인 제거로 무효 — 구현 가이드로 쓰지 말 것):
 [docs/auth-flow.md](docs/auth-flow.md) · docs/sync.md · docs/genre-classification.md · docs/playlist-save.md

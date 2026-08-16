@@ -64,8 +64,8 @@ LLM이 영향원/동료/후속/**친족(kinship)** 카테고리로 트랙 추천
 ## MVP 범위
 
 - 모드 2: 단일 시드(곡 이름/`track_text`) → Sonnet 4 카테고리 추천 → Spotify 검증 → 디테일 페이지
-- 디깅 체인: 추천 카드에서 새 시드로 분기 (`parent_curation_id` + 체인 아티스트 중복 제외)
-- 미리듣기: 추천 카드의 `open.spotify.com/embed` 플레이어 (로그인 불필요)
+- 디깅 체인: 추천 항목에서 새 시드로 분기 (`parent_curation_id` + 체인 아티스트 중복 제외)
+- 재생: 페이지당 `open.spotify.com/embed` 하나를 하단 독에 두고 곡만 갈아끼운다 (로그인 불필요)
 
 ## 향후 (v2+)
 

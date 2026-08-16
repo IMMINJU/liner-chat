@@ -5,7 +5,9 @@ import { db } from '@/db/client'
 import { artists, curationTracks, curations, tracks } from '@/db/schema'
 import { Breadcrumb } from '@/components/Breadcrumb'
 import { DiggingProvider } from '@/components/DiggingProvider'
-import { TrackCard } from '@/components/TrackCard'
+import { PlayerProvider } from '@/components/player/PlayerProvider'
+import { SeedCoverPlay } from '@/components/SeedHero'
+import { TrackEntry } from '@/components/TrackEntry'
 import { compressForBreadcrumb, loadAncestry } from '@/lib/ancestry'
 import { formatAbsKst, stripMarkdownEmphasis } from '@/lib/format'
 import { messages as m } from '@/lib/messages'
@@ -22,31 +24,12 @@ type RecRow = {
   artist: string
   album: string | null
   release: string | null
+  coverUrl: string | null
   spotifyUrl: string | null
-  previewUrl: string | null
   category: string
   sonicLink: string
   linkDimensions: string[]
   position: number
-}
-
-const CATEGORY_HEADERS_EN: Record<CategoryKey, string> = {
-  influence: 'INFLUENCES',
-  peer: 'CONTEMPORARIES',
-  descendant: 'DESCENDANTS',
-  kinship: 'KINSHIP',
-}
-
-function SectionRule() {
-  return (
-    <div
-      className="h-px flex-1"
-      style={{
-        background:
-          'linear-gradient(to right, var(--border), transparent)',
-      }}
-    />
-  )
 }
 
 export default async function CurationDetailPage({
@@ -76,7 +59,6 @@ export default async function CurationDetailPage({
         release: tracks.albumReleaseDate,
         coverUrl: tracks.albumCoverUrl,
         spotifyUrl: tracks.spotifyUrl,
-        previewUrl: tracks.previewUrl,
       })
       .from(tracks)
       .innerJoin(artists, eq(tracks.artistId, artists.id))
@@ -89,8 +71,8 @@ export default async function CurationDetailPage({
         artist: artists.name,
         album: tracks.album,
         release: tracks.albumReleaseDate,
+        coverUrl: tracks.albumCoverUrl,
         spotifyUrl: tracks.spotifyUrl,
-        previewUrl: tracks.previewUrl,
         category: curationTracks.category,
         sonicLink: curationTracks.sonicLink,
         linkDimensions: curationTracks.linkDimensions,
@@ -118,129 +100,125 @@ export default async function CurationDetailPage({
 
   const crumbs = compressForBreadcrumb(ancestorsP)
   const seedYear = seed?.release ? Number(seed.release.slice(0, 4)) : null
+  const total = recRows.length
+
+  // 독의 "04 / 10" 표기용 전체 순번 (카테고리 순서대로 1부터)
+  let running = 0
+  const positionOf = new Map<string, number>()
+  for (const cat of CATEGORY_ORDER) {
+    for (const r of grouped[cat]) positionOf.set(r.trackId, ++running)
+  }
 
   return (
-    <main className="min-h-screen px-8 py-8 max-w-[1200px] mx-auto">
-      <div className="flex justify-between items-center gap-4 mb-12 flex-wrap">
-        <Link
-          href="/"
-          className="font-mono text-sm text-[color:var(--muted-foreground)] hover:text-[color:var(--foreground)] transition-colors"
-        >
-          ← {m.app.title}
-        </Link>
-      </div>
-
-      <Breadcrumb
-        crumbs={crumbs}
-        currentLabel={seed ? `${seed.artist} — ${seed.name}` : `#${id}`}
-      />
-
-
+    <PlayerProvider>
       <DiggingProvider>
-        {/* Seed hero — album cover (when present) + title block side by side.
-            Falls back to a text-only hero when the cover URL is missing, so
-            tracks added before the album_cover_url column existed still
-            render gracefully. */}
-        <section className="mb-16 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-end gap-6">
-            {seed?.coverUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={seed.coverUrl}
-                alt={`${seed.album ?? seed.name} cover`}
-                width={220}
-                height={220}
-                loading="eager"
-                className="shrink-0 block"
-                style={{
-                  width: 'clamp(160px, 22vw, 220px)',
-                  height: 'clamp(160px, 22vw, 220px)',
-                  objectFit: 'cover',
-                  boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
-                }}
-              />
-            ) : null}
-            <div className="min-w-0">
+        {/* pb는 하단 독(약 112px)을 비켜 준다 */}
+        <main className="mx-auto min-h-screen max-w-[1200px] px-8 py-8 pb-[180px]">
+          <Link
+            href="/"
+            className="font-mono text-sm text-[color:var(--muted-foreground)] transition-colors hover:text-[color:var(--foreground)]"
+          >
+            ← {m.app.title}
+          </Link>
+
+          <div className="mt-3">
+            <Breadcrumb
+              crumbs={crumbs}
+              currentLabel={seed ? `${seed.artist} — ${seed.name}` : `#${id}`}
+            />
+          </div>
+
+          {/* 시드 히어로 — 커버가 재생 컨트롤 */}
+          <section className="mb-16 space-y-8">
+            <SeedCoverPlay
+              trackId={seed?.id ?? ''}
+              name={seed?.name ?? '—'}
+              artist={seed?.artist ?? ''}
+              spotifyUrl={seed?.spotifyUrl ?? null}
+              coverUrl={seed?.coverUrl ?? null}
+              alt={`${seed?.album ?? seed?.name ?? ''} cover`}
+            >
+              <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-[color:var(--muted-foreground)]">
+                {m.curation.seedLabel}
+              </div>
               <h1
-                className="font-display mb-2"
-                style={{
-                  fontSize: 'clamp(48px, 5vw, 72px)',
-                  lineHeight: '1.1',
-                }}
+                className="font-display mt-2 mb-2"
+                style={{ fontSize: 'clamp(48px, 5vw, 72px)', lineHeight: 1.05 }}
               >
                 {seed?.name ?? '—'}
               </h1>
-              {seed ? (
-                <>
-                  <div className="font-mono uppercase tracking-widest text-sm text-[color:var(--muted-foreground)] mb-2">
-                    {seed.artist}
-                  </div>
-                  <div className="font-mono text-xs text-[color:var(--muted-foreground)]">
-                    {seed.album ?? '—'}
-                    {seedYear ? ` · ${seedYear}` : ''}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </div>
+              <div className="font-mono text-sm uppercase tracking-[0.15em] text-[color:var(--muted-foreground)]">
+                {seed?.artist ?? ''}
+              </div>
+              <div className="font-mono mt-1 text-xs" style={{ color: 'rgba(244,239,230,0.35)' }}>
+                {seed?.album ?? '—'}
+                {seedYear ? ` · ${seedYear}` : ''}
+              </div>
+            </SeedCoverPlay>
 
-          {curation.lineageNotes ? (
-            <blockquote
-              className="font-korean-serif italic pl-6 border-l border-[color:var(--muted-foreground)]/30"
-              style={{
-                fontSize: '24px',
-                lineHeight: '1.55',
-                color: 'rgba(244, 239, 230, 0.85)',
-                maxWidth: '800px',
-              }}
-            >
-              {stripMarkdownEmphasis(curation.lineageNotes)}
-            </blockquote>
-          ) : null}
-        </section>
+            {curation.lineageNotes ? (
+              <blockquote
+                className="font-korean-serif italic border-l pl-6"
+                style={{
+                  borderColor: 'var(--border)',
+                  // 모바일에서 24px는 한 줄에 열 글자도 안 들어간다. 뷰포트에
+                  // 따라 16 ~ 24px로 접는다.
+                  fontSize: 'clamp(16px, 2.2vw, 24px)',
+                  lineHeight: 1.65,
+                  color: 'rgba(244,239,230,0.85)',
+                  maxWidth: 800,
+                  paddingTop: 8,
+                  paddingBottom: 8,
+                }}
+              >
+                {stripMarkdownEmphasis(curation.lineageNotes)}
+              </blockquote>
+            ) : null}
+          </section>
 
-        {/* Category sections */}
-        <div className="space-y-16 mb-16">
+          {/* 네 섹션. kinship 앞에서 한 번 숨을 고른다. */}
           {CATEGORY_ORDER.map((cat) => {
             const items = grouped[cat]
             if (items.length === 0) return null
             const isKinship = cat === 'kinship'
             return (
-              <section key={cat} className="space-y-8">
-                <div className="space-y-2">
-                  {isKinship ? (
-                    <div
-                      className="font-serif italic text-sm"
-                      style={{ color: 'rgba(244, 239, 230, 0.7)' }}
-                    >
-                      the crossing
-                    </div>
-                  ) : null}
-                  <div className="flex items-center gap-4">
-                    <h2 className="font-mono uppercase tracking-widest text-xs text-[color:var(--muted-foreground)] whitespace-nowrap">
-                      {m.curation.categories[cat]} ·{' '}
-                      <span className="font-mono">
-                        {CATEGORY_HEADERS_EN[cat]} {items.length}
-                      </span>
-                    </h2>
-                    <SectionRule />
+              <section key={cat} className="mb-12" style={{ paddingTop: isKinship ? 48 : 0 }}>
+                {isKinship ? (
+                  <div
+                    className="font-serif italic mb-5 text-sm tracking-[0.05em]"
+                    style={{ color: 'var(--muted-foreground)' }}
+                  >
+                    {m.curation.kinshipKicker}
                   </div>
+                ) : null}
+
+                <div className="mb-1 flex items-center gap-4">
+                  <h2 className="font-mono whitespace-nowrap text-[10px] uppercase tracking-[0.15em] text-[color:var(--muted-foreground)]">
+                    {m.curation.categories[cat]} · {m.curation.categoriesEn[cat]} {items.length}
+                  </h2>
+                  <div
+                    aria-hidden
+                    className="h-px flex-1"
+                    style={{ background: 'linear-gradient(to right, var(--border) 60%, transparent)' }}
+                  />
                 </div>
 
-                <div className="space-y-8">
+                <div>
                   {items.map((r) => (
-                    <TrackCard
+                    <TrackEntry
                       key={r.trackId}
                       id={r.trackId}
+                      index={positionOf.get(r.trackId) ?? 0}
+                      total={total}
                       name={r.trackName}
                       artist={r.artist}
                       album={r.album}
                       year={r.release ? Number(r.release.slice(0, 4)) : null}
+                      coverUrl={r.coverUrl}
                       spotifyUrl={r.spotifyUrl}
-                      previewUrl={r.previewUrl}
-                      sonicLink={r.sonicLink}
-                      linkDimensions={r.linkDimensions}
-                      showDigDeeper
+                      note={r.sonicLink}
+                      dimensions={r.linkDimensions}
+                      section={m.curation.categories[cat]}
                       parentCurationId={id}
                     />
                   ))}
@@ -248,12 +226,12 @@ export default async function CurationDetailPage({
               </section>
             )
           })}
-        </div>
-      </DiggingProvider>
 
-      <footer className="font-mono text-xs text-[color:var(--muted-foreground)] text-center py-8 border-t border-[color:var(--border)]">
-        curation #{curation.id} · {formatAbsKst(curation.createdAt)}
-      </footer>
-    </main>
+          <footer className="font-mono border-t border-[color:var(--border)] py-8 text-center text-xs text-[color:var(--muted-foreground)]">
+            curation #{curation.id} · {formatAbsKst(curation.createdAt)}
+          </footer>
+        </main>
+      </DiggingProvider>
+    </PlayerProvider>
   )
 }

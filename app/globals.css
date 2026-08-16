@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 /* ===========================================================================
- * Liner Chat — dark-only theme.
- * Palette + typography ported from the Figma Make design (see docs).
+ * Liner Chat — 다크 테마 하나. 규약은 docs/design-system.md.
+ * 강조는 mustard 하나이고, 우리 UI에 초록은 쓰지 않는다.
  * ========================================================================= */
 
 :root {
@@ -29,6 +29,7 @@
   --border: rgba(244, 239, 230, 0.1);
   --input: transparent;
   --input-background: rgba(244, 239, 230, 0.05);
+  /* 우리 UI에서는 안 쓴다. 임베드 안의 재생 버튼 색이라 참조용으로만 남긴다. */
   --spotify-green: #1DB954;
   --teal: #3B6B73;
   --mustard: #C9A65D;
@@ -149,4 +150,56 @@
   body {
     font-family: var(--font-sans);
   }
+
+  /* 재생 중인 트랙의 인덱스 자리에 서는 이퀄라이저 막대. 세 막대가 서로 다른
+   * 주기로 오르내려서 규칙이 눈에 띄지 않게 한다. */
+  @keyframes eq-bar {
+    0%,
+    100% {
+      transform: scaleY(0.35);
+    }
+    50% {
+      transform: scaleY(1);
+    }
+  }
+  .eq-bar {
+    transform-origin: bottom;
+    animation: eq-bar 1s ease-in-out infinite;
+  }
+  /* 움직임을 줄여 달라는 설정이면 막대는 서 있되 움직이지 않는다. */
+  @media (prefers-reduced-motion: reduce) {
+    .eq-bar {
+      animation: none;
+      transform: scaleY(0.7);
+    }
+  }
+}
+
+/*
+ * 스크롤바. OS 기본 막대는 어두운 지면 위에서 밝은 띠로 튄다. 6px 폭에
+ * 트랙은 비우고 손잡이만 --border로 둔다.
+ *
+ * `@layer base` 안이 아니라 레이어 밖에 둔다 — 레이어 안에 넣었을 때
+ * 컴파일 결과물에서 -webkit-scrollbar 규칙이 통째로 빠졌다(실측).
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }

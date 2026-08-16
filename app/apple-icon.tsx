@@ -44,7 +44,7 @@ export default function AppleIcon() {
             position: 'absolute',
             bottom: 18,
             display: 'flex',
-            fontSize: 11,
+            fontSize: 10,
             fontFamily: 'monospace',
             letterSpacing: '0.18em',
             color: 'rgba(244, 239, 230, 0.55)',

@@ -16,25 +16,45 @@
 export const messages = {
   app: {
     title: 'Liner Chat',
-    tagline: '시드 곡 한 곡으로 음악적 친족을 따라가는 큐레이션.',
+    wordmark: 'Liner',
+    tagline: '한 곡에서 시작해 멀리 닮은 곡까지 따라가는 큐레이션.',
   },
 
-  // Categories surface in the curation UI; keep enum keys aligned with DB.
+  /*
+   * 카테고리 표시 이름 (2026-08-16). 내부 enum(influence/peer/descendant/
+   * kinship)과 DB·프롬프트·API 계약은 그대로 두고 화면 문구만 바꿨다.
+   * `친족`은 일상에서 잘 안 쓰는 말이라 걷어냈다. 영어 부제(INFLUENCES 등)와
+   * `the crossing` 부제도 삭제. 근거는 docs/design-system.md.
+   */
   curation: {
     categories: {
-      influence: '영향원',
-      peer: '동시대 동료',
-      descendant: '후속',
-      kinship: '음악적 친족',
+      influence: '뿌리가 된 곡',
+      peer: '같은 시기의 곡',
+      descendant: '이어받은 곡',
+      kinship: '멀리서 닮은 곡',
     } as const,
+    /** 섹션 헤더의 mono 대문자 병기 (예: 뿌리가 된 곡 · INFLUENCES 3) */
+    categoriesEn: {
+      influence: 'INFLUENCES',
+      peer: 'CONTEMPORARIES',
+      descendant: 'DESCENDANTS',
+      kinship: 'KINSHIP',
+    } as const,
+    /** kinship 섹션 위 이탤릭 부제. 이 페이지에서 한 번 나오는 전환 신호. */
+    kinshipKicker: 'the crossing',
     actions: {
-      digDeeper: '🔍 이걸로 더 파보기',
-      saveToSpotify: 'Spotify에 저장',
-      openInSpotify: 'Spotify에서 열기',
-      preview: '미리듣기',
+      digDeeper: '더 파보기',
+      play: '재생',
+      share: '공유',
+      back: '뒤로',
     },
-    seedLabel: '시드 곡',
-    parentBreadcrumb: (artistTrack: string) => `← 이전 시드: ${artistTrack}`,
+    seedLabel: 'SEED',
+    nowDigging: 'NOW DIGGING',
+    playerEmpty: '트랙을 선택하면 여기서 재생됩니다',
+    /** 하단 독의 위치 표기 (예: 04 / 10) */
+    playingPosition: (index: number, total: number) =>
+      `${String(index).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
+    parentBreadcrumb: (artistTrack: string) => `← 이전 기준 곡: ${artistTrack}`,
     notFound: '존재하지 않는 큐레이션이에요.',
     statsLine: (s: {
       proposedByLLM: number
@@ -59,8 +79,16 @@ export const messages = {
   },
 
   chat: {
+    heading: '오늘은 어디를 파볼까요?',
+    recentHeading: '최근 디깅',
+    recentEmpty: {
+      title: '아직 디깅 기록이 없어요',
+      body: '위에서 곡을 하나 골라보세요.',
+    },
+    /** 최근 디깅 클러스터 카드의 부제 (예: Troye Sivan · 9곡) */
+    diggingSummary: (artist: string, count: number) => `${artist} · ${count}곡`,
     smallTalk:
-      '음악 큐레이션을 도와드려요. "Tame Impala Elephant 같은 거 추천해줘"처럼 좋아하는 곡 하나를 알려주면 그 곡의 음악적 친족을 찾아드려요.',
+      '음악 큐레이션을 도와드려요. "Tame Impala Elephant 같은 거 추천해줘"처럼 좋아하는 곡 하나를 알려주면 그 곡과 멀리서 닮은 곡들을 찾아드려요.',
     error: '응답 처리 중 오류가 났어요. 잠시 후 다시 시도해주세요.',
     emptyInput: '메시지를 입력해주세요.',
   },
@@ -108,14 +136,24 @@ export const messages = {
 
   // 메인 입력창의 시드 곡 선택 목록 ("가수 제목" 입력 → Spotify 검색 결과 → 선택)
   seedPicker: {
-    placeholder: '가수 제목 (예: Tame Impala Elephant) · 아래 목록에서 고르거나 문장으로 적어도 돼요',
+    placeholder: '가수 제목 (예: Tame Impala Elephant)',
     hint: '↑ ↓ 로 고르고 Enter. 목록 없이 Enter를 치면 문장 그대로 보내요.',
     searching: '찾는 중…',
     noMatches: '검색 결과가 없어요. 철자를 바꾸거나 문장으로 보내보세요.',
     failed: '곡 검색이 잠시 안 돼요. 문장으로 보내면 서버가 대신 찾아요.',
-    picked: (artist: string, track: string) => `시드: ${artist} · ${track}`,
+    picked: (artist: string, track: string) => `기준 곡: ${artist} · ${track}`,
     clearPicked: '선택 해제',
   },
+
+  /*
+   * 시드 곡 예시 칩. 라벨은 곡 이름만 적는다 — 입력창이 바로 위에 있으므로
+   * "~같은 거 추천해줘"까지 보여줄 필요가 없다. query가 실제로 보내는 문장이다.
+   * ("직접 곡 적기" 칩은 뺐다. 입력창 자체가 그 역할이다.)
+   */
+  seedChips: [
+    { label: 'Tame Impala — Elephant', query: 'Tame Impala Elephant 같은 거 추천해줘' },
+    { label: '한로로 — 입춘', query: '한로로 입춘 같은 거 추천해줘' },
+  ] as const,
 
   // 큐레이션 대기 UI (최대 5분). 단계 문구는 파이프라인의 대략적 순서·소요를 따른 "예상"이다.
   progress: {
@@ -129,22 +167,28 @@ export const messages = {
     },
     /** 경과 초 → 예상 단계 문구 (from 초 이상일 때 적용, 마지막 항목이 그 뒤 전부) */
     phases: [
-      { from: 0, text: '시드 곡을 확인하고 코드·평론 사실을 모으는 중' },
-      { from: 12, text: '영향원·동료·후속·친족 후보를 고르는 중 (가장 오래 걸리는 단계)' },
+      { from: 0, text: '곡을 확인하고 코드·평론 사실을 모으는 중' },
+      { from: 12, text: '닮은 곡 후보를 고르는 중 (가장 오래 걸리는 단계)' },
       { from: 55, text: 'Spotify에서 실제 곡인지 확인하는 중' },
-      { from: 66, text: '친족 후보를 다시 채점하는 중' },
+      { from: 66, text: '후보를 다시 채점하는 중' },
       { from: 80, text: '부족한 칸을 보충하는 중' },
       { from: 110, text: '마무리하는 중, 조금만 더' },
     ],
-    digging: (sec: number) => `DIGGING… ${sec}s`,
+    digging: (sec: number) => `디깅 중… ${sec}초`,
   },
 
-  // 상세 페이지 시드 앨범 커버 재생 (Spotify 임베드 플레이어 제어)
-  seedPlayer: {
-    play: '앨범 커버를 눌러 재생',
+  // 하단 재생 바 (Spotify 임베드 하나를 loadEntity로 갈아끼운다)
+  player: {
+    play: '재생',
     pause: '일시정지',
     loading: '플레이어 준비 중…',
     unavailable: '재생을 준비하지 못했어요. 아래 Spotify 플레이어를 직접 눌러주세요.',
+  },
+
+  notFoundPage: {
+    title: '존재하지 않는 페이지예요',
+    body: '주소를 다시 확인하거나 처음으로 돌아가주세요.',
+    action: '처음으로',
   },
 } as const
 

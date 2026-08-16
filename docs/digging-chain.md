@@ -10,7 +10,7 @@
   - 단, **체인 루트의 시드 아티스트는 제외 안 함.** 시드 아티스트의 다른 곡이 합당한 추천일 수 있고 우리는 트랙 단위 추천이므로.
   - 정확히는: 체인의 모든 추천 트랙의 artistId 집합 + 모든 시드 artistId(루트 시드는 제외) → 다음 추천 verify+filter 단계에서 이 artistId 매치 시 드랍.
 - **체인 깊이 제한 없음.** 사용자 의지대로. 단 매 노드는 새 LLM/Spotify 호출 비용 들어가니 사용자가 자기 페이스로 결정.
-- **DigDeeperButton 로딩 강화.** 친족 큐레이션이 10-15초 걸림. 사용자가 같은 버튼을 두 번 누르거나 다른 카드 버튼을 동시에 누르면 안 되게 페이지 단위 락.
+- **디깅은 페이지 단위로 잠근다.** 큐레이션 한 건에 30초에서 5분이 걸려서, 같은 버튼을 두 번 누르거나 다른 항목을 동시에 누르는 걸 막는다.
 
 ## 자료구조
 
@@ -84,25 +84,14 @@ UI:
 
 각 칸 클릭 시 해당 큐레이션 페이지로 이동. 끝없는 디깅 트레일을 한눈에.
 
-## DigDeeperButton 강화
+## 디깅 잠금
 
-- 페이지 컨텍스트에 `isDigging` boolean 공유.
-- 한 페이지에서 어느 카드든 디깅 시작 시 모든 다른 카드 버튼 disable.
-- 진행 표시는 작은 spinner + "🔍 …" (메시지 그대로 유지).
-- 실패 시 inline 에러 표시 후 다시 활성화.
+한 페이지에서 동시에 두 곳을 파지 않게 `DiggingProvider`(클라이언트 Context)가 `busyTrackId`
+하나를 들고, 진행 중인 항목 외의 디깅 버튼을 disable한다. 진행 중에는 버튼 자리에 경과 초가
+표시되고(`CurationProgress` compact), 실패하면 항목 아래 film-red 줄로 알린다.
 
-상태 공유 방식: 가장 단순한 React Context. 페이지가 서버 컴포넌트라 Context Provider는 클라이언트 컴포넌트로 래핑.
-
-### 컴포넌트 분리
-
-```
-components/
-├─ TrackCard.tsx              # 서버 OK (DigDeeperButton만 클라이언트)
-├─ DigDeeperButton.tsx        # 클라이언트
-├─ DiggingProvider.tsx        # 클라이언트 Context (isDigging + setIsDigging)
-```
-
-페이지에서 추천 영역을 `<DiggingProvider>` 안에 감쌈.
+디깅 요청은 `TrackEntry`와 `SeedHero`가 각각 `/api/curate`로 보낸다. 응답이 `duplicate`면
+기존 큐레이션으로 이동한다(`lib/guard.ts`).
 
 ## 본 곡 vs 본 아티스트
 
