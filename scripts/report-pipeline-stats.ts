@@ -6,19 +6,25 @@
  * 출력한다. leap Phase B(약도약 재분류) 결정과 verify 규칙 캘리브레이션의 근거.
  * 런타임 경로 무변경 — SELECT만 수행한다.
  *
- * Run:      pnpm tsx scripts/report-pipeline-stats.ts [--since=YYYY-MM-DD]
- *             [--calibration-only | --exclude-calibration]
+ * Run:      pnpm tsx scripts/report-pipeline-stats.ts [--since=YYYY-MM-DD[THH:MM[:SS][+09:00]]]
+ *             [--calibration-only | --exclude-calibration] [--exclude-bench | --tag=<bench tag>]
  * Requires: DATABASE_URL (.env.local을 자체 로딩한다 — 셸에 이미 있으면 그쪽 우선)
  *
- * --since: chainNarrative 같은 프롬프트 변경의 도입 전/후 비교용 컷오프.
+ * --since: chainNarrative 같은 프롬프트 변경의 도입 전/후 비교용 컷오프. 날짜만 주면
+ *   그날 00:00(로컬), 시각까지 주면 같은 날 안의 before/after도 자를 수 있다.
  * --calibration-only / --exclude-calibration: scripts/calibrate-pipeline.ts가
  *   query에 남기는 "[calibration]" 마커 기준 필터 — 능동 수집 표본과 유기
  *   사용 표본을 분리해 본다.
+ * --exclude-bench / --tag=<t>: scripts/bench-archetype.ts의 "[bench:archetype:<t>]" 마커
+ *   기준. 벤치 행은 프롬프트 버전이 arm마다 달라 합성 표본이다(2026-08-16 기준
+ *   pipeline_stats 행의 40%). Phase B 게이트는 **유기 표본(캘리브레이션·벤치 제외)**에서만
+ *   판정한다.
  */
 import { and, gte, isNotNull } from 'drizzle-orm'
 import { db } from '@/db/client'
 import { curations } from '@/db/schema'
 import type { PipelineStatsV1 } from '@/lib/pipelineStats'
+import { estimateUsd, type LlmUsage } from '@/lib/usage'
 
 // --- env ---------------------------------------------------------------------
 // Node 20.12+. --env-file과 같은 의미론: 이미 설정된 변수는 덮어쓰지 않는다.
@@ -201,6 +207,95 @@ function aggregate(rows: Row[], label: string, showGate = false): void {
     )
   }
 
+  // kinship 후보 풀 선별 (2026-08-15~): 풀이 실제로 점수 차이를 만드는지 —
+  // shown 평균 fit이 surplus 평균보다 뚜렷이 높아야 "선별"이 일어난 것이고,
+  // 두 평균이 붙어 있으면 fit이 변별력 없는 자기신고(전부 8~9)라는 뜻이다.
+  let poolRows = 0
+  let poolProposed = 0
+  let poolVerified = 0
+  let poolShown = 0
+  let poolSurplus = 0
+  const fitShown: number[] = []
+  const fitSurplus: number[] = []
+  const judgeShown: number[] = []
+  const judgeSurplus: number[] = []
+  const judgeStatus = new Map<string, number>()
+  const surplusByRun: number[] = []
+  for (const r of rows) {
+    const k = r.stats.kinshipPool
+    if (!k) continue
+    poolRows++
+    poolProposed += k.proposed
+    poolVerified += k.verified
+    poolShown += k.shown
+    poolSurplus += k.surplus
+    fitShown.push(...k.fitShown)
+    fitSurplus.push(...k.fitSurplus)
+    surplusByRun.push(k.surplus)
+    if (k.judge) {
+      bump(judgeStatus, k.judge.status)
+      for (const x of k.judge.fitJudgeShown ?? []) if (x !== null) judgeShown.push(x)
+      for (const x of k.judge.fitJudgeSurplus ?? []) if (x !== null) judgeSurplus.push(x)
+    }
+  }
+  if (poolRows > 0) {
+    const mean = (xs: number[]) =>
+      xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : '–'
+    const withSurplus = surplusByRun.filter((x) => x > 0).length
+    console.log(
+      `kinship pool (n=${poolRows}): 후보 ${(poolProposed / poolRows).toFixed(1)}/건 → 검증통과 ${(poolVerified / poolRows).toFixed(1)} → 노출 ${(poolShown / poolRows).toFixed(1)} · 잉여 있는 건 ${withSurplus}/${poolRows} (${pct(withSurplus, poolRows)}) · 총 잉여 ${poolSurplus}`
+    )
+    // 생성 fit은 회상 순서를 따라 7~9에 몰려 노출/잉여 차이가 작은 게 정상 —
+    // 선별의 실제 키는 판정 fit이다. 판정 쪽 차이가 작으면 그때가 진짜 경고.
+    console.log(
+      `  생성 fit 평균: 노출 ${mean(fitShown)} (n=${fitShown.length}) vs 잉여 ${mean(fitSurplus)} (n=${fitSurplus.length}) (참고용 — 선별 키 아님)`
+    )
+    const jTotal = [...judgeStatus.values()].reduce((a, b) => a + b, 0)
+    if (jTotal > 0) {
+      console.log(
+        `  판정 콜: ${[...judgeStatus.entries()].map(([k, v]) => `${k}=${v}`).join(' ')} · 판정 fit 평균: 노출 ${mean(judgeShown)} (n=${judgeShown.length}) vs 잉여 ${mean(judgeSurplus)} (n=${judgeSurplus.length})${
+          judgeShown.length && judgeSurplus.length && Number(mean(judgeShown)) - Number(mean(judgeSurplus)) < 1
+            ? ' ⚠ 차이 <1 — 판정 변별력 의심'
+            : ''
+        }`
+      )
+    }
+  }
+
+  // ---- LLM 사용량·추정 비용 (pipeline_stats.usage, 2026-08-16~) ----
+  const usdRows: number[] = []
+  const stageUsd = new Map<string, { sum: number; n: number }>()
+  const stageTok = new Map<string, { input: number; cacheRead: number; cacheWrite: number; output: number; searches: number; n: number }>()
+  for (const r of rows) {
+    const u = r.stats.usage
+    if (!u) continue
+    usdRows.push(u.estUsd)
+    for (const [stage, v] of Object.entries(u)) {
+      if (stage === 'estUsd' || !v || typeof v !== 'object') continue
+      const e = v as { input: number; cacheRead: number; cacheWrite: number; output: number; searches?: number }
+      const t = stageTok.get(stage) ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, searches: 0, n: 0 }
+      t.input += e.input; t.cacheRead += e.cacheRead; t.cacheWrite += e.cacheWrite; t.output += e.output; t.searches += e.searches ?? 0; t.n++
+      stageTok.set(stage, t)
+      const su = stageUsd.get(stage) ?? { sum: 0, n: 0 }
+      su.sum += estimateUsd(e as LlmUsage)
+      su.n++
+      stageUsd.set(stage, su)
+    }
+  }
+  if (usdRows.length > 0) {
+    const sorted = [...usdRows].sort((a, b) => a - b)
+    const meanUsd = usdRows.reduce((a, b) => a + b, 0) / usdRows.length
+    console.log(
+      `LLM 비용 추정 (n=${usdRows.length}, 공시 단가 기준, intent 제외): 평균 ${meanUsd.toFixed(3)}/건 · p50 ${sorted[Math.floor(sorted.length / 2)].toFixed(3)} · p95 ${sorted[Math.floor(sorted.length * 0.95)].toFixed(3)}`
+    )
+    for (const [stage, t] of stageTok.entries()) {
+      const su = stageUsd.get(stage)!
+      console.log(
+        `  ${stage}: 발생 ${t.n}/${usdRows.length} · 평균 in ${Math.round(t.input / t.n)} / cacheRead ${Math.round(t.cacheRead / t.n)} / cacheWrite ${Math.round(t.cacheWrite / t.n)} / out ${Math.round(t.output / t.n)}${t.searches ? ` / 검색 ${(t.searches / t.n).toFixed(1)}` : ''} · ${(su.sum / su.n).toFixed(4)}/발생`
+      )
+    }
+  }
+
   // leap
   const leapStatus = new Map<string, number>()
   const verdictCount = new Map<string, number>()
@@ -321,7 +416,7 @@ function aggregate(rows: Row[], label: string, showGate = false): void {
     }
   }
 
-  // Phase B gate — 전체 세그먼트에서만 판정 (세그먼트별 표본으로 오독 금지)
+  // Phase B gate — 유기 표본 세그먼트에서만 판정 (세그먼트별·합성 표본으로 오독 금지)
   if (showGate) {
     const gateMet = leapOkRows >= 30 || verdictTotal >= 100
     console.log(
@@ -345,6 +440,12 @@ async function main(): Promise<void> {
     console.error('--calibration-only와 --exclude-calibration은 동시에 못 씁니다.')
     process.exit(1)
   }
+  const benchExclude = process.argv.includes('--exclude-bench')
+  const benchTag = process.argv.find((a) => a.startsWith('--tag='))?.slice('--tag='.length)
+  if (benchExclude && benchTag) {
+    console.error('--exclude-bench와 --tag는 동시에 못 씁니다.')
+    process.exit(1)
+  }
 
   const base = isNotNull(curations.pipelineStats)
   const fetched = await db
@@ -360,8 +461,13 @@ async function main(): Promise<void> {
 
   const isCalibration = (q: string | null) =>
     q?.startsWith('[calibration]') ?? false
-  const rows = fetched.filter((r) =>
-    calOnly ? isCalibration(r.query) : calExclude ? !isCalibration(r.query) : true
+  const isBench = (q: string | null) => q?.includes('[bench:archetype:') ?? false
+  const hasTag = (q: string | null) => (benchTag ? (q?.includes(`[bench:archetype:${benchTag}]`) ?? false) : true)
+  const rows = fetched.filter(
+    (r) =>
+      (calOnly ? isCalibration(r.query) : calExclude ? !isCalibration(r.query) : true) &&
+      (benchExclude ? !isBench(r.query) : true) &&
+      hasTag(r.query)
   )
 
   // 방어적 파싱: v:1이고 집계가 실제로 만지는 하위 구조까지 온전한 행만 정식
@@ -479,15 +585,19 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `pipeline_stats 리포트${since ? ` (since ${since.toISOString().slice(0, 10)})` : ''}${
+    `pipeline_stats 리포트${since ? ` (since ${since.toISOString()})` : ''}${
       calOnly ? ' [calibration만]' : calExclude ? ' [calibration 제외]' : ''
-    }`
+    }${benchExclude ? ' [bench 제외]' : benchTag ? ` [bench:${benchTag}만]` : ''}`
   )
   console.log(
     `행: 전체 ${rows.length} · v1 집계 대상 ${valid.length} · 미래 v ${futureV} · 파손 ${malformed}`
   )
 
-  aggregate(valid, '전체', true)
+  aggregate(valid, '전체')
+  // Phase B 게이트는 유기 표본에서만 — 캘리브레이션·벤치 행은 프롬프트 버전이 섞인
+  // 합성 표본이라 재분류 근거로 못 쓴다.
+  const organic = valid.filter((r) => !isCalibration(r.query) && !isBench(r.query))
+  aggregate(organic, '유기 표본 (calibration·bench 제외)', true)
   aggregate(valid.filter((r) => r.parent === null), '루트 큐레이션')
   aggregate(valid.filter((r) => r.parent !== null), '디깅 체인')
 }
