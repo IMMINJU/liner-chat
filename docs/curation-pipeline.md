@@ -113,7 +113,10 @@ type CurationSeedInput =
 
 verify 직후 Spotify 발매 연도(canonicalize 반영)로 카테고리 방향을 강제한다(`reclassifyByEra`): descendant인데
 시드보다 2년 넘게 앞이면 → 10년 이내면 peer, 아니면 influence; influence인데 시드보다 2년 넘게 뒤면 → peer/descendant;
-peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든 모르면 손대지 않는다. 계기: #239에서 2022년
+peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든 모르면 손대지 않는다.
+**최근 시드(올해·작년, `isRecentSeed`)**: 후속은 사실상 존재하기 어려우므로 descendant floor를 0으로 두고(생성·보충 모두),
+user 메시지에 "확실한 후속이 없으면 비워라(2023~2024 곡을 후속으로 내면 peer로 옮긴다)"를 넣는다 — 2026-08-16 #253: 2026년
+시드에 2023~2024 곡을 후속으로 내고 재분류가 전부 peer로 옮겨 보충 콜만 낭비했다. 계기: #239에서 2022년
 시드(입춘)의 "후속"에 2017년 곡(offonoff "boy")이 그대로 나갔다 — 감사(`categoryTemporalAudit`)는 세기만 했지 막지
 않았다. LLM의 원 카테고리는 `proposals[].category`, 옮긴 결과는 `proposals[].reclassifiedTo`, 건수는
 `categoryTemporalAudit.reclassified`. 재분류는 floor·보충 계산 **앞**에서 일어나므로 옮겨서 빈 칸은 보충이 채운다.
@@ -121,9 +124,10 @@ peer인데 |Δ|>10이면 → 방향대로 influence/descendant. 어느 연도든
 ## 4. Kinship LLM (`lib/kinship.ts`)
 
 **입력**: `SeedContext` · **출력**: `KinshipResponse` (zod) · **모델**: `claude-sonnet-5`(2026-08-16 상향, 예전 `claude-sonnet-4-6`)
-(tool use 강제, temperature 미지정(5세대 모델은 파라미터를 거부한다 — 4.6까지는 0.6), max_tokens **3400**(1차 하드캡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
+(tool use 강제, temperature 미지정(5세대 모델은 파라미터를 거부한다 — 4.6까지는 0.6), max_tokens **4400**(1차 하드캡 — 후보 풀 확대로 총 14~15곡; 보충은 2400; 절단 축소 재시도는 3000), 90s 로컬 타임아웃 + SDK signal +
 수동 race 백스톱)
 
+- **후보 풀 확대(2026-08-16)**: influence 3(≥2) / peer 3(≥2) / descendant 2(≥1) / kinship 6~7(≥4), 총 14~15(최소 9, 최대 17). 검증 뒤 판정 콜이 카테고리별 상위(3/3/2/3)만 노출한다(§6.5) — 회상 편향의 처방을 kinship에서 전 카테고리로 확장.
 - **프롬프트 정리(2026-08-16)**: 13.6k → 10.0k 토큰(Sonnet 4.6 토크나이저 기준; Sonnet 5 기준 10.5k). 6절 구조(역할+원형 / 카테고리와 개수 / kinship 규칙 / 근거 규칙 / 표기와 검증 / 출력 필드)로 재배열, 같은 규칙을 여러 곳에서 말하던 중복(정조≠kinship 5회, fit 척도 2회, 검증 규칙 3회, sonic_link 길이 3종 숫자)을 한 곳으로, 죽은 내용(audio_features 참고, 변경 이력 표기, Creep 예시 하나, 기본 off 기능 언급) 삭제. 규칙 내용은 유지.
 - **시스템 프롬프트는 `cache_control: ephemeral`로 캐시**(**~10.5k 토큰** 정적 — Sonnet 5 count_tokens 실측 2026-08-16; 캐시 write ≈ $0.026/콜(Sonnet 5 $2.5/M), read ≈ $0.002; TTL 5분).
   스키마 재시도·보충 콜·연속 디깅이 캐시를 히트한다. tools 블록도 캐시 프리픽스에 포함.
@@ -237,7 +241,13 @@ normalize는 [glossary.md](glossary.md).
 
 ## 6.5. Kinship 풀 선별 (`lib/curator.ts → selectKinshipByFit` + `lib/kinshipJudge.ts`)
 
-verify·(보충)까지 끝난 accepted kinship이 **2곡 이상**이면(2026-08-16부터 — 예전엔 노출 상한 3 초과일 때만
+**전 카테고리 판정(2026-08-16)**: 같은 판정 콜에 influence/peer/descendant 후보도 카테고리별로 묶어 넣고 **계보 적합도**
+루브릭(직접 계보 사실 > 같은 원형·장르 근접 + 시대 방향 일치 > 정조 인상; 시대 방향이 틀리면 ≤3; 유명세는 점수 아님)으로
+채점받는다. `selectLineageByJudge`가 판정 fit(known만) → 생성 fit 순으로 카테고리 상한(influence 3 / peer 3 / descendant 2)까지
+노출하고 나머지는 surplus, 판정 fit ≤3은 floor(2/2/1)를 지키는 한 숨긴다. 재귀속(B1)된 kinship 픽은 새 칸에서 같이 경쟁한다.
+관측: `pipeline_stats.lineagePool`(카테고리별 verified/shown/surplus/fitJudge*), `proposals[].fitJudge`(이제 전 카테고리).
+
+verify·(보충)까지 끝난 accepted 후보가 **2곡 이상**이면(2026-08-16부터 — 예전엔 kinship이 노출 상한 3을 초과할 때만
 돌아 정확히 3곡이면 회상 순서 그대로 나갔다) **판정 콜**(`judgeKinshipFit`: **Opus 5**(2026-08-16 상향, 예전 Sonnet 4.6), temperature 0,
 짧은 평가용 시스템 프롬프트(JUDGE_SYSTEM), 입력은 시드 컨텍스트 + 시드 원형(seed_archetypes, "다른 모델의
 가설"로 명시 — 판정이 먼저 스스로 공유점을 찾고 가설과 대조) + **판정용 dossier**(코드/장치·외부 사실만,

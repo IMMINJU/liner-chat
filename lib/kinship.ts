@@ -50,8 +50,17 @@ export const CATEGORY_FLOORS: Record<Category, number> = {
   descendant: 1,
   kinship: KINSHIP_POOL_MIN,
 }
-const floorText = () =>
-  `influence≥${CATEGORY_FLOORS.influence}, peer≥${CATEGORY_FLOORS.peer}, descendant≥${CATEGORY_FLOORS.descendant}, kinship 후보≥${CATEGORY_FLOORS.kinship}`
+const floorText = (f: Record<Category, number> = CATEGORY_FLOORS) =>
+  `influence≥${f.influence}, peer≥${f.peer}, descendant≥${f.descendant}, kinship 후보≥${f.kinship}`
+
+/** 시드가 최근 곡(올해·작년)이면 "후속(descendant)"은 사실상 존재하기 어렵다 — 2026-08-16 #253: 2026년 시드에
+ * 2023~2024 곡을 후속으로 내고 시간축 재분류가 전부 peer로 옮겨 보충 콜만 낭비했다. */
+export const isRecentSeed = (year: number) => year > 0 && year >= new Date().getFullYear() - 1
+
+/** 시드별 실효 floor — 최근 시드는 descendant 0(있으면 좋고 없으면 비운다). */
+export function effectiveFloors(seedYear: number): Record<Category, number> {
+  return isRecentSeed(seedYear) ? { ...CATEGORY_FLOORS, descendant: 0 } : { ...CATEGORY_FLOORS }
+}
 
 const TrackRecSchema = z.object({
   category: z.enum(CATEGORIES),
@@ -148,12 +157,12 @@ const TopLevelSchema = z.object({
   tracks: z.array(z.unknown()),
 })
 
-function floorIssues(tracks: TrackRec[]): string | null {
+function floorIssues(tracks: TrackRec[], floors: Record<Category, number> = CATEGORY_FLOORS): string | null {
   const byCat = (cat: Category) => tracks.filter((t) => t.category === cat).length
-  const ok = (Object.keys(CATEGORY_FLOORS) as Category[]).every((c) => byCat(c) >= CATEGORY_FLOORS[c])
+  const ok = (Object.keys(floors) as Category[]).every((c) => byCat(c) >= floors[c])
   return ok
     ? null
-    : `카테고리별 최소 개수 미달 (${floorText()}) — 현재 influence ${byCat('influence')}, peer ${byCat('peer')}, descendant ${byCat('descendant')}, kinship ${byCat('kinship')}`
+    : `카테고리별 최소 개수 미달 (${floorText(floors)}) — 현재 influence ${byCat('influence')}, peer ${byCat('peer')}, descendant ${byCat('descendant')}, kinship ${byCat('kinship')}`
 }
 
 /** 보충 콜의 결말 — pipeline_stats.supplement.outcome으로 영속.
@@ -269,12 +278,12 @@ export const SYSTEM_PROMPT_FULL = `너는 음악 평론가이자 큐레이터다
 
 ■ 2. 카테고리와 개수
 
-- influence (≥2): 시드가 영향받은 선배의 곡 — 발매가 시드보다 **앞**인 곡만.
-- peer (≥2): 같은 시기(발매 연도 차 10년 이내) 비슷한 정체성의 곡.
-- descendant (≥1): 시드의 사운드를 계승한 후배 곡 — 발매가 시드보다 **뒤**인 곡만(시드보다 먼저 나온 곡은 peer나 influence). 시스템이 Spotify 발매 연도로 방향이 틀린 카테고리를 자동 재분류하니 연도를 확인하고 넣어라.
+- influence (후보 3, 최소 2): 시드가 영향받은 선배의 곡 — 발매가 시드보다 **앞**인 곡만.
+- peer (후보 3, 최소 2): 같은 시기(발매 연도 차 10년 이내) 비슷한 정체성의 곡.
+- descendant (후보 2, 최소 1): 시드의 사운드를 계승한 후배 곡 — 발매가 시드보다 **뒤**인 곡만(시드보다 먼저 나온 곡은 peer나 influence). 시스템이 Spotify 발매 연도로 방향이 틀린 카테고리를 자동 재분류하니 연도를 확인하고 넣어라.
 - kinship (후보 6~7, 최소 4 — 이 프로젝트의 핵심): 아래 3항.
 
-총 11~12곡(최소 9, 최대 13): influence 2, peer 2, descendant 1, kinship 후보 6~7. 최소보다 높게 두는 이유는 제출곡 일부가 Spotify 검증에서 깎이기 때문이다. 단 억지로 채우지 마라 — 약한 픽으로 수를 채우느니 강한 픽이 낫다(kinship 후보도 6곡이 안 되면 4~5곡으로 끝내라). 13곡을 넘기면 응답이 잘려 전부 버려진다 — 곡 수보다 절단이 훨씬 나쁘다.
+총 14~15곡(최소 9, 최대 17): influence 3, peer 3, descendant 2, kinship 후보 6~7. 최소보다 높게 두는 이유는 둘이다: 제출곡 일부가 Spotify 검증에서 깎이고, 검증 뒤 별도 판정이 카테고리별 상위(influence·peer 최대 3, descendant 최대 2, kinship 3)만 노출하므로 후보가 있어야 고를 수 있다. 모든 카테고리에서 "먼저 떠오른 큰 이름"만 적지 말고, 시드의 구체 요소와 실제로 맞는 곡을 한 곡이라도 더 찾아라. 단 억지로 채우지 마라 — 약한 픽으로 수를 채우느니 강한 픽이 낫다(후보가 안 떠오르면 최소 개수로 끝내라). 17곡을 넘기면 응답이 잘려 전부 버려진다 — 곡 수보다 절단이 훨씬 나쁘다.
 
 ■ 3. kinship — 원형 공유로 찾는 메타-친족
 
@@ -500,6 +509,9 @@ function renderUserMessage(ctx: SeedContext): string {
     `청취자 프로파일:`,
     `- librarySophistication: ${ctx.listenerProfile.librarySophistication}`,
     `- seedPopularity: ${ctx.listenerProfile.seedPopularity}`,
+    isRecentSeed(ctx.track.year)
+      ? `\n시드가 ${ctx.track.year}년 곡이다 — descendant(후속)는 그 뒤에 발매된 곡만 해당하니, 확실한 후속이 없으면 descendant를 비워라(2023~2024년 곡을 후속으로 내면 시스템이 peer로 옮긴다). 그 자리는 peer 후보로 채워도 된다.`
+      : ``,
     ctx.chainAvoidArtists?.length
       ? `\n추천 제외 아티스트 (디깅 체인 상위에서 이미 등장 — 이들의 곡은 검증 단계에서 자동 드랍되니 제안하지 마라): ${ctx.chainAvoidArtists.slice(0, 30).join(', ')}`
       : ``,
@@ -723,7 +735,8 @@ const COMPACT_RETRY_NOTE =
 /** 1차 콜 max_tokens. KINSHIP_MAX_TOKENS_FIRST는 절단 경로 검증용 개발 스위치(프로덕션 미설정). */
 const firstCallMaxTokens = () => {
   const o = Number(process.env.KINSHIP_MAX_TOKENS_FIRST)
-  return Number.isFinite(o) && o >= 600 ? o : 3400
+  // 2026-08-16: 3400 → 4400 (후보 풀 확대: 총 14~15곡, 곡당 ~250tok + lineage_notes/원형). 16ms/tok 기준 ≈70s로 90s 콜 캡 안.
+  return Number.isFinite(o) && o >= 600 ? o : 4400
 }
 
 /**
@@ -791,7 +804,7 @@ export async function recommendKinship(
         sonic_link: stripMarkdownEmphasis(t.sonic_link),
       })),
     }
-    const floorMsg = floorIssues(tol.tracks)
+    const floorMsg = floorIssues(tol.tracks, effectiveFloors(ctx.track.year))
     if (floorMsg) {
       const err = new KinshipLLMError(
         `Sonnet 응답이 스키마를 만족하지 못함: ${floorMsg}${tol.dropped ? ` (형식 오류로 버린 트랙 ${tol.dropped}: ${tol.issues.slice(0, 2).join('; ')})` : ''}`.slice(0, 400)

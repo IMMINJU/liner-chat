@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { anthropic, MODELS, supportsTemperature } from './anthropic'
-import type { SeedContext } from './kinship'
+import type { Category, SeedContext } from './kinship'
 import { usageOf, type UsageLedger } from './usage'
 
 /*
@@ -38,10 +38,19 @@ import { usageOf, type UsageLedger } from './usage'
 
 export const KINSHIP_JUDGE_TIMEOUT_MS = 60_000 // 2026-08-16: 15s → 60s (하드캡 240s, Opus 5 + 전 카테고리 후보 ~15곡)
 
-const JUDGE_SYSTEM = `너는 음악 평론가다. 시드 곡 하나와 kinship 후보 곡 목록을 받는다.
+const JUDGE_SYSTEM = `너는 음악 평론가다. 시드 곡 하나와 4 카테고리(influence / peer / descendant / kinship) 후보 곡 목록을 받아 후보마다 fit(0~10)을 매긴다. 후보는 다른 모델이 뽑은 제안이고, 네 채점으로 카테고리별 상위만 노출된다 — 후보끼리 서로 비교 가능하게 매기고 전부 같은 점수를 주지 마라.
+
+[influence / peer / descendant 후보 — 계보 적합도]
+이 곡이 시드의 영향원(influence: 시드가 실제로 흡수했을 선배 곡) / 동시대(peer: 같은 시기·같은 정체성의 곡) / 후속(descendant: 시드의 사운드를 계승한 후배 곡)으로 얼마나 타당한가.
+- 근거의 세기: 직접적 계보 사실(영향 언급·같은 프로듀서/씬/레이블·명시적 계승·샘플링) > 같은 원형·장르 근접 + 시대 방향 일치 > 정조 인상만. 사실을 확실히 알 때만 사실로 치고, 모르면 원형·장르·시대로만 매겨라.
+- 시대 방향이 카테고리와 어긋나면(영향원인데 시드보다 뒤, 후속인데 시드보다 앞) ≤3. peer는 시드와 10년 안팎이어야 한다.
+- 어느 시드에나 붙는 장르 대표곡보다 이 시드의 구체 요소(그루브·편성·구조·창법)와 맞는 곡을 높게. 유명세는 점수가 아니다.
+- archetype/shared_count는 적지 않는다(kinship 전용). why에는 계보 근거 한 구절.
+
+[kinship 후보 — 원형 공유]
 kinship = 장르·시대·국적이 달라도 이름 붙일 수 있는 음악적 원형(그루브·보컬 발성·화성 장치·구조적 사건·텍스처·템포/박자)을 실제로 공유하는 친족. 정조가 비슷한 것은 근거가 아니다.
 
-각 후보에 대해 시드와의 **실제 음악적 일치도** fit(0~10)을 매겨라. 기준은 **원형(archetype) 공유**다:
+각 kinship 후보에 대해 시드와의 **실제 음악적 일치도** fit(0~10)을 매겨라. 기준은 **원형(archetype) 공유**다:
 - 먼저 네가 아는 두 곡의 실체에서 **이름 붙일 수 있는 공유점**(그루브 원형·보컬 발성 모드·화성 장치·구조적 사건·텍스처 정체성)을 스스로 찾아라. 그 다음 "시드 원형 가설" 목록이 주어져 있으면 네가 찾은 공유점이 그중 어떤 것들과 맞는지 대조하라 — 가설은 다른 모델의 제안이지 정답이 아니다. archetype 필드에는 네가 실제로 확인한 공유 원형 이름을 **전부** " / "로 이어 적고(없으면 "없음"), shared_count에 그 개수를 적어라. 가설이 틀렸다고 보면 그렇게 적어라.
 - **공유 원형이 많을수록 높게**: 확실한 공유 원형 1개 → 6~7, 2개 → 8~9, 3개 이상 → 9~10. 정조·장르 인상만 비슷하고 이름 붙일 원형이 없으면 ≤5. 장르-정의적 특징은 개수에 세지 않는다.
 - **뭉뚱그린 텍스처·발성·구조 원형은 세지 마라**: "드라이 어쿠스틱 텍스처", "속삭임 보컬", "리버브 워시", "스트로픽 반복", "후렴 폭발 없음"처럼 두 요소 미만으로 적힌 가설은 수백 곡에 붙는 말이다. 세부 요소(악기·주법·공간 / 음역·다이내믹·프레이징 / 형식 + 그 곡만의 특정 사건)까지 실제로 같을 때만 공유로 세고, 그렇지 않으면 archetype에 적지 말고 shared_count에도 넣지 마라. 텍스처·발성·(형식뿐인) 구조만 공유하고 그루브·화성·특정 구조 사건·템포 원형을 하나도 공유하지 않으면 최대 6.
@@ -50,7 +59,8 @@ kinship = 장르·시대·국적이 달라도 이름 붙일 수 있는 음악적
 - 후보끼리 서로 비교 가능하게 매겨라. 전부 같은 점수는 안 된다 — 가장 강한 1~2곡과 나머지가 갈려야 한다.
 - 그 곡을 확실히 모르면 known=false로 표시하고 fit은 5로 둬라(판정 보류 — 호출자가 무시한다). 아는 척하지 마라. 후보 목록 순서는 무작위다 — 순서를 신호로 쓰지 마라.
 - why는 30자 이내 한 구절(시드의 구체 요소 하나). 길게 쓰지 마라 — 응답이 잘린다.
-submit_kinship_fit tool로만 답하라.`
+
+공통: 그 곡을 확실히 모르면 known=false, fit 5(판정 보류). 후보 목록 순서는 무작위다 — 순서를 신호로 쓰지 마라. submit_kinship_fit tool로만 답하라.`
 
 const JUDGE_TOOL = {
   name: 'submit_kinship_fit',
@@ -100,6 +110,8 @@ const JudgeSchema = z.object({
 
 export type JudgeCandidate = {
   id: string
+  /** 후보의 카테고리 — kinship은 원형 공유, 나머지는 계보 적합도 루브릭으로 채점된다(2026-08-16 전 카테고리 판정). */
+  category: Category
   artist: string
   track: string
   album: string | null
@@ -125,7 +137,22 @@ function shuffleDeterministic<T extends { id: string }>(items: T[]): T[] {
   return [...items].sort((a, b) => h(a.id) - h(b.id) || a.id.localeCompare(b.id))
 }
 
+const CATEGORY_LABEL: Record<Category, string> = {
+  influence: 'influence 후보 (시드의 영향원 — 시드보다 앞선 곡이어야 한다)',
+  peer: 'peer 후보 (시드의 동시대 — 연도 차 10년 안팎)',
+  descendant: 'descendant 후보 (시드의 후속 — 시드보다 뒤인 곡이어야 한다)',
+  kinship: 'kinship 후보 (순서 무작위 — 원형 공유로 채점)',
+}
+const renderCand = (c: JudgeCandidate) =>
+  `- id=${c.id} :: ${c.artist} — "${c.track}"${c.album ? ` (${c.album}${c.year ? `, ${c.year}` : ''})` : c.year ? ` (${c.year})` : ''}`
+
 function renderJudgeUser(ctx: SeedContext, cands: JudgeCandidate[]): string {
+  const byCat = (cat: Category) => cands.filter((c) => c.category === cat)
+  const lineage = (['influence', 'peer', 'descendant'] as const).flatMap((cat) => {
+    const list = byCat(cat)
+    return list.length ? [`${CATEGORY_LABEL[cat]}:`, ...list.map(renderCand), ''] : []
+  })
+  const kin = byCat('kinship')
   const lines = [
     `시드 곡: "${ctx.track.name}" by ${ctx.track.artist} — ${ctx.track.album} (${ctx.track.year})`,
     `Spotify 아티스트 장르: ${ctx.spotifyGenres.length ? ctx.spotifyGenres.join(', ') : '정보 없음'}`,
@@ -137,13 +164,9 @@ function renderJudgeUser(ctx: SeedContext, cands: JudgeCandidate[]): string {
       ? [`시드 dossier (웹에서 확인한 사실 — 코드/장치가 있으면 진행 일치도도 fit에 반영하라):`, ctx.dossierJudge]
       : []),
     ``,
-    `kinship 후보 (순서 무작위):`,
-    ...cands.map(
-      (c) =>
-        `- id=${c.id} :: ${c.artist} — "${c.track}"${c.album ? ` (${c.album}${c.year ? `, ${c.year}` : ''})` : c.year ? ` (${c.year})` : ''}`
-    ),
-    ``,
-    `각 후보의 fit(0~10)·known·why·archetype(공유 원형 전부)·shared_count를 제출하라. 후보 수: ${cands.length} — 전부 판정하라.`,
+    ...lineage,
+    ...(kin.length ? [`${CATEGORY_LABEL.kinship}:`, ...kin.map(renderCand), ''] : []),
+    `각 후보의 fit(0~10)·known·why를 제출하고, kinship 후보에는 archetype(공유 원형 전부)·shared_count도 적어라. 후보 수: ${cands.length} — 전부 판정하라.`,
   ]
   return lines.join('\n')
 }

@@ -15,6 +15,8 @@ import { upsertArtistsFromTracks, upsertTracks } from './spotify/upsert'
 import type { PipelineStatsV1 } from './pipelineStats'
 import {
   CATEGORIES,
+  CATEGORY_FLOORS,
+  isRecentSeed,
   recommendKinship,
   supplementKinship,
   type Category,
@@ -856,7 +858,7 @@ const KINSHIP_SHOWN_MAX = 3
 // 판정 콜을 시작하려면 하드캡까지 이만큼은 남아 있어야 한다. 실측 판정 p50 ≈ 9s라 12s만 남아도
 // 돌릴 수 있고, 남은 시간이 15s+4s보다 짧으면 콜 캡을 (남은 시간 - 4s)로 줄여서 돈다 — Phase B가
 // 기본 on이 되면서 보충 발동이 늘어 예전 게이트(20s)로는 판정이 자주 빠졌다(2026-08-16 #235).
-const KINSHIP_JUDGE_MIN_HEADROOM_MS = 15_000
+const KINSHIP_JUDGE_MIN_HEADROOM_MS = 25_000 // 2026-08-16: Opus 5·전 카테고리 후보(~15곡)라 최소 25s
 const KINSHIP_JUDGE_SLACK_MS = 4_000
 // weak_leap kinship 후보를 peer/descendant/influence로 재귀속시키는 판정 fit 하한.
 const KINSHIP_REHOME_MIN_FIT = 6
@@ -960,6 +962,7 @@ type VerifyAndFilterResult = {
     /** 제안 전수 처리 결과 + kinship 풀 선별 요약 (wrapper가 채움) */
     proposals?: PipelineStatsV1['proposals']
     kinshipPool?: PipelineStatsV1['kinshipPool']
+    lineagePool?: PipelineStatsV1['lineagePool']
   }
   /** verifyAndFilter 내부 단계 분해 — timings의 optional 키로 저장된다. */
   timingBreakdown: {
@@ -996,13 +999,14 @@ async function verifyAndFilter(
   )
   const { outcomes, weakTrackIds, ...rest } = core
 
-  // 판정 콜: 후보가 2곡 이상이면 돈다(순서를 정할 게 있으면 — 예전엔 노출 상한(3)을
+  // 판정 콜: 검증 통과 후보가 2곡 이상이면 돈다(순서를 정할 게 있으면 — 예전엔 노출 상한(3)을
   // 넘을 때만 돌아, 정확히 3곡이면 회상 순서 그대로 나갔다: 2026-08-16 각도3 S6).
+  // 2026-08-16부터 **전 카테고리** 후보를 한 콜에 채점한다: kinship은 원형 공유, influence/peer/
+  // descendant는 계보 적합도(lib/kinshipJudge.ts) — 풀을 넓힌 뒤 카테고리별 상위만 노출하기 위해.
   // 헤드룸이 남아 있을 때만. best-effort — 실패하면 rank/fit로 폴백하고 status만 남긴다.
-  const kinAccepted = rest.recs.filter((r) => r.category === 'kinship')
   let judged: Map<string, JudgeVerdict> | undefined
   let judge: NonNullable<PipelineStatsV1['kinshipPool']>['judge']
-  if (kinAccepted.length < 2) {
+  if (rest.recs.length < 2) {
     judge = { status: 'not_needed', ms: 0 }
   } else if (process.env.KINSHIP_JUDGE === '0') {
     // A/B용 스위치(벤치): 판정 없이 rank/생성 fit로만 선별. 프로덕션 기본은 판정 on.
@@ -1019,8 +1023,9 @@ async function verifyAndFilter(
         ctx,
         ledger,
         timeoutMs: Math.min(KINSHIP_JUDGE_TIMEOUT_MS, remaining - KINSHIP_JUDGE_SLACK_MS),
-        candidates: kinAccepted.map((r) => ({
+        candidates: rest.recs.map((r) => ({
           id: r.trackId,
+          category: r.category,
           artist: r.artistName,
           track: r.trackName,
           album: r.album,
@@ -1060,6 +1065,11 @@ async function verifyAndFilter(
     sel.surplus = sel.surplus.filter((r) => !rehomedTo.has(r.trackId))
     console.log(`[curate] rehomed ${rehomed.length} weak-leap kinship pick(s): ${rehomed.map((r) => `${r.artistName} — ${r.trackName} → ${r.category}`).join(' | ')}`)
   }
+  // 계보 카테고리 선별(2026-08-16): influence/peer/descendant도 판정 fit 순으로 카테고리 상한(3/3/2)만
+  // 노출하고 나머지는 surplus. 재귀속된 kinship 픽도 새 카테고리 안에서 같이 경쟁한다.
+  const lin = selectLineageByJudge(sel.recs, judged)
+  sel.recs = lin.recs
+  sel.surplus = [...sel.surplus, ...lin.surplus]
   const surplusIds = new Set(sel.surplus.map((r) => r.trackId))
   for (const o of outcomes) {
     // 'shown'(수락)인 것만 surplus로 뒤집는다 — duplicate/diversity로 확정된 제안도
@@ -1132,8 +1142,74 @@ async function verifyAndFilter(
   return {
     ...rest,
     recs: sel.recs,
-    pipeline: { ...rest.pipeline, proposals, kinshipPool },
+    pipeline: { ...rest.pipeline, proposals, kinshipPool, lineagePool: lin.stats },
   }
+}
+
+// 계보 카테고리 노출 상한 — 생성 콜이 influence 3 / peer 3 / descendant 2를 목표로 내고(kinship.ts §2),
+// 판정 fit 순으로 이 수까지만 노출한다. floor(2/2/1) 이상이라 보충 트리거와 충돌하지 않는다.
+const LINEAGE_SHOWN_MAX: Record<'influence' | 'peer' | 'descendant', number> = {
+  influence: 3,
+  peer: 3,
+  descendant: 2,
+}
+// 계보 판정 소프트 플로어: 판정 fit ≤3(시대 방향이 틀리거나 근거 없음)은 floor를 지키는 한 숨긴다.
+const LINEAGE_JUDGE_MIN_FIT_SHOWN = 4
+
+/**
+ * influence/peer/descendant를 판정 fit(known만) 내림차순 → 생성 fit 내림차순 → 원래 순서로 정렬해
+ * 카테고리 상한까지 노출, 나머지는 surplus. 판정이 없으면(실패/스킵) 생성 순서 그대로 상한만 적용한다.
+ */
+function selectLineageByJudge(
+  recs: RecWithVerified[],
+  judged?: Map<string, JudgeVerdict>
+): {
+  recs: RecWithVerified[]
+  surplus: RecWithVerified[]
+  stats: NonNullable<PipelineStatsV1['lineagePool']>
+} {
+  const score = (r: RecWithVerified): number | null => {
+    const v = judged?.get(r.trackId)
+    return v && v.known ? v.fit : null
+  }
+  const out: RecWithVerified[] = []
+  const surplus: RecWithVerified[] = []
+  const stats = {} as NonNullable<PipelineStatsV1['lineagePool']>
+  const kin = recs.filter((r) => r.category === 'kinship')
+  for (const cat of ['influence', 'peer', 'descendant'] as const) {
+    const list = recs.filter((r) => r.category === cat)
+    const ranked = [...list].sort((a, b) => {
+      const sa = score(a)
+      const sb = score(b)
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa
+      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1
+      return b.fit - a.fit
+    })
+    const floor = CATEGORY_FLOORS[cat]
+    const strong = ranked.filter((r) => {
+      const s = score(r)
+      return s === null || s >= LINEAGE_JUDGE_MIN_FIT_SHOWN
+    })
+    const pool = strong.length >= floor ? strong : ranked
+    const shown = pool.slice(0, LINEAGE_SHOWN_MAX[cat])
+    const shownIds = new Set(shown.map((r) => r.trackId))
+    const rest = ranked.filter((r) => !shownIds.has(r.trackId))
+    out.push(...shown)
+    surplus.push(...rest)
+    stats[cat] = {
+      verified: list.length,
+      shown: shown.length,
+      surplus: rest.length,
+      fitJudgeShown: shown.map(score),
+      fitJudgeSurplus: rest.map(score),
+    }
+    if (rest.length > 0) {
+      console.log(
+        `[curate] ${cat} pool: ${list.length} verified → ${shown.length} shown (judge ${shown.map((r) => score(r) ?? '?').join('/')}), surplus judge ${rest.map((r) => score(r) ?? '?').join('/')}`
+      )
+    }
+  }
+  return { recs: [...out, ...kin], surplus, stats }
 }
 
 async function verifyAndFilterCore(
@@ -1248,9 +1324,11 @@ async function verifyAndFilterCore(
         r.category === cat &&
         !(cat === 'kinship' && weakTrackIds.has(r.trackId))
     ).length
+  // 최근 시드(올해·작년)는 후속이 사실상 없으므로 descendant 결핍으로 보충을 부르지 않는다(lib/kinship.ts effectiveFloors).
+  const recentSeed = isRecentSeed(ctx.track.year)
   const deficits = SUPPLEMENT_TARGET_CATEGORIES.map((t) => ({
     category: t.category,
-    want: t.want - countByCat(t.category),
+    want: (t.category === 'descendant' && recentSeed ? 0 : t.want) - countByCat(t.category),
   })).filter((d) => d.want > 0)
   if (deficits.length === 0) {
     return {
@@ -1862,6 +1940,7 @@ async function runCurationInner(
       ...(pipeline.phaseB ? { phaseB: pipeline.phaseB } : {}),
       ...(pipeline.proposals ? { proposals: pipeline.proposals } : {}),
       ...(pipeline.kinshipPool ? { kinshipPool: pipeline.kinshipPool } : {}),
+      ...(pipeline.lineagePool ? { lineagePool: pipeline.lineagePool } : {}),
       ...(dossierStats ? { dossier: dossierStats } : {}),
       seedArchetypes: llm.seed_archetypes,
       usage: { ...ledger.entries, estUsd: estimateLedgerUsd(ledger.entries) },

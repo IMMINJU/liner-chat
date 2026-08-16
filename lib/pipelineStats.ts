@@ -184,6 +184,12 @@ export type PipelineStatsV1 = {
       fitJudgeSurplus?: (number | null)[]
     }
   }
+  /** 계보 카테고리(influence/peer/descendant) 풀 → 노출 선별 요약(2026-08-16 전 카테고리 판정).
+   * 같은 판정 콜이 계보 적합도로 채점하고 카테고리 상한(3/3/2)까지만 노출한다. fitJudge* null=미판정/모름. */
+  lineagePool?: Record<
+    'influence' | 'peer' | 'descendant',
+    { verified: number; shown: number; surplus: number; fitJudgeShown: (number | null)[]; fitJudgeSurplus: (number | null)[] }
+  >
   /** 1차 생성 콜이 명명한 시드 원형(그루브 원형/보컬 발성 모드/화성 장치/구조적
    * 사건/텍스처). kinship 후보는 이 중 하나를 공유해야 한다(프롬프트 4항, 2026-08-15).
    * 원형 명명 품질(아무 곡에나 붙는 말인지)은 scripts/bench-archetype.ts로 본다. */

@@ -275,6 +275,40 @@ function aggregate(rows: Row[], label: string, showGate = false): void {
     }
   }
 
+  // ---- 계보 카테고리 풀 (pipeline_stats.lineagePool, 2026-08-16 전 카테고리 판정~) ----
+  {
+    const mean = (xs: number[]) =>
+      xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : '–'
+    const cats = ['influence', 'peer', 'descendant'] as const
+    const agg = new Map<string, { n: number; verified: number; shown: number; surplus: number; jShown: number[]; jSurplus: number[] }>()
+    for (const r of rows) {
+      const lp = r.stats.lineagePool
+      if (!lp) continue
+      for (const c of cats) {
+        const x = lp[c]
+        if (!x) continue
+        const a = agg.get(c) ?? { n: 0, verified: 0, shown: 0, surplus: 0, jShown: [], jSurplus: [] }
+        a.n++
+        a.verified += x.verified
+        a.shown += x.shown
+        a.surplus += x.surplus
+        for (const f of x.fitJudgeShown) if (f !== null) a.jShown.push(f)
+        for (const f of x.fitJudgeSurplus) if (f !== null) a.jSurplus.push(f)
+        agg.set(c, a)
+      }
+    }
+    if (agg.size > 0) {
+      console.log(`lineage pool (전 카테고리 판정, n=${[...agg.values()][0]?.n ?? 0}):`)
+      for (const c of cats) {
+        const a = agg.get(c)
+        if (!a) continue
+        console.log(
+          `  ${c}: 검증통과 ${(a.verified / a.n).toFixed(1)}/건 → 노출 ${(a.shown / a.n).toFixed(1)} · 잉여 ${a.surplus} · 판정 fit 노출 ${mean(a.jShown)} (n=${a.jShown.length}) vs 잉여 ${mean(a.jSurplus)} (n=${a.jSurplus.length})`
+        )
+      }
+    }
+  }
+
   // ---- LLM 사용량·추정 비용 (pipeline_stats.usage, 2026-08-16~) ----
   const usdRows: number[] = []
   const stageUsd = new Map<string, { sum: number; n: number }>()
