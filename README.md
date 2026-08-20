@@ -106,7 +106,7 @@ liner-chat/
 │  └─ api/
 │     ├─ chat/route.ts       # 자연어 → 의도 분기 → 큐레이션
 │     └─ curate/route.ts     # 디깅 체인 직접 호출
-├─ components/               # UI (Spotify × A24 다크)
+├─ components/               # UI (밝은 지면 + 잎·레몬 색면, docs/design-system.md)
 ├─ lib/
 │  ├─ spotify/               # 앱 토큰 클라이언트 + 검증 엔진 (catalog.ts)
 │  ├─ intent.ts              # Haiku 의도 분류

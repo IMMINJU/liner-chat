@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { anthropic, MODELS, supportsTemperature } from './anthropic'
 import { usageOf, type UsageLedger, type UsageStage } from './usage'
-import { stripMarkdownEmphasis } from './format'
+import { cleanLlmText } from './format'
 // Type-only: keeps the supplement feedback contract in lockstep with the
 // verify layer without a runtime dependency on the Spotify module.
 import type { VerifyFailReason } from './spotify/catalog'
@@ -797,11 +797,11 @@ export async function recommendKinship(
     // 시점에 강조 마커를 벗긴다 (UI는 플레인 텍스트 렌더 — "**일관형**"
     // 별표 노출 방지).
     const response: KinshipResponse = {
-      lineage_notes: stripMarkdownEmphasis(parsed.data.lineage_notes),
+      lineage_notes: cleanLlmText(parsed.data.lineage_notes),
       seed_archetypes: parsed.data.seed_archetypes,
       tracks: parsed.data.tracks.map((t) => ({
         ...t,
-        sonic_link: stripMarkdownEmphasis(t.sonic_link),
+        sonic_link: cleanLlmText(t.sonic_link),
       })),
     }
     const floorMsg = floorIssues(tol.tracks, effectiveFloors(ctx.track.year))
@@ -1036,7 +1036,7 @@ export async function supplementKinship(args: {
     const wanted = new Set(deficits.map((d) => d.category))
     const tracks = parsed.data.tracks
       .filter((t) => wanted.has(t.category))
-      .map((t) => ({ ...t, sonic_link: stripMarkdownEmphasis(t.sonic_link) }))
+      .map((t) => ({ ...t, sonic_link: cleanLlmText(t.sonic_link) }))
     return {
       tracks,
       outcome:

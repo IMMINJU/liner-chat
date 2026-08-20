@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatResponse } from '@/app/api/chat/route'
 import type { TrackSearchResponse, TrackSuggestion } from '@/app/api/tracks/search/route'
-import { stripMarkdownEmphasis } from '@/lib/format'
+import { cleanLlmText } from '@/lib/format'
 import { messages as m, pipelineErrorFor } from '@/lib/messages'
 import { CURATION_MAX_WAIT_MS, CurationProgress } from './CurationProgress'
 import { SeedSuggestions } from './SeedSuggestions'
@@ -12,6 +12,14 @@ import { SeedSuggestions } from './SeedSuggestions'
 // Category render order for the recommendation thumbnails in the summary card.
 // kinship last because it's "the crossing" payoff. Matches the detail page.
 const CATEGORY_ORDER = ['influence', 'peer', 'descendant', 'kinship'] as const
+
+/** 카테고리별 색. 상세 페이지의 번호 원·괘선과 같은 순서다. */
+const CATEGORY_COLOR: Record<(typeof CATEGORY_ORDER)[number], string> = {
+  influence: 'var(--leaf)',
+  peer: 'var(--sky)',
+  descendant: 'var(--lime)',
+  kinship: 'var(--lemon)',
+}
 
 // 예시 칩은 lib/messages.ts(seedChips)에 있다. 규약대로 사용자 향 문자열은
 // 컴포넌트에 인라인하지 않는다.
@@ -34,7 +42,6 @@ export function HomeChat() {
   const [suggestions, setSuggestions] = useState<TrackSuggestion[]>([])
   const [activeIndex, setActiveIndex] = useState(-1)
   const [picked, setPicked] = useState<TrackSuggestion | null>(null)
-  const [focused, setFocused] = useState(false)
   const suggestSeq = useRef(0)
   // 선택된 시드가 있거나 요청 중이거나 입력이 짧으면 목록은 닫힌 상태(파생값 — effect 안에서
   // setState로 닫지 않는다).
@@ -140,132 +147,157 @@ export function HomeChat() {
   }
 
   return (
-    <>
+    <section className="flex flex-col gap-10">
       <h1
-        className="mb-8 font-display"
-        style={{ fontSize: 'clamp(48px, 6vw, 72px)', lineHeight: '1.1' }}
+        className="font-korean max-w-[1000px] font-black text-ink"
+        style={{ fontSize: 'clamp(38px, 6.6vw, 96px)', lineHeight: 1.04, letterSpacing: '-0.03em' }}
       >
-        Where do we dig today?
+        {m.chat.headingLines.map((line, i) => (
+          <span key={line} className="block">
+            {line}
+            {i === 0 ? <span className="sr-only"> </span> : null}
+          </span>
+        ))}
       </h1>
 
-      <form onSubmit={onSubmit} className="space-y-6">
-        <div className="relative">
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              // 글자를 고치면 선택은 풀린다(선택 곡과 입력이 어긋난 채로 보내지 않게).
-              if (picked) setPicked(null)
-            }}
-            onKeyDown={onKeyDown}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            placeholder={m.seedPicker.placeholder}
-            role="combobox"
-            aria-expanded={suggestStatus !== 'idle'}
-            aria-controls="seed-suggestions"
-            aria-autocomplete="list"
-            autoComplete="off"
-            // 포커스 밑줄은 mustard. 초록은 임베드 안에만 존재한다.
-            className="font-mono italic w-full bg-transparent border-b border-[color:var(--border)] pb-3 text-base text-[color:var(--foreground)] placeholder:text-[color:var(--muted-foreground)] focus:outline-none focus:border-[color:var(--mustard)] transition-colors"
-            disabled={busy}
-          />
-          {/* 큐레이션 중에는 진행 막대가 입력창 밑줄 위에 겹쳐 자란다.
-              별도 막대를 아래에 또 그리지 않는다. */}
-          {busy && startedAt !== null ? (
-            <div className="absolute inset-x-0 bottom-0">
-              <CurationProgress startedAt={startedAt} variant="bar" />
+      <form onSubmit={onSubmit} className="flex flex-col gap-10">
+        {/*
+         * 입력은 상자가 아니라 큰 글자 한 줄이다. 밑줄은 4px 잎색이고, 큐레이션이
+         * 도는 동안 그 밑줄 자체가 진행 막대가 된다(막대를 따로 그리지 않는다).
+         */}
+        <div className="flex max-w-[1120px] flex-col gap-4">
+          <div className="relative">
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                // 글자를 고치면 선택은 풀린다(선택 곡과 입력이 어긋난 채로 보내지 않게).
+                if (picked) setPicked(null)
+              }}
+              onKeyDown={onKeyDown}
+              placeholder={m.seedPicker.placeholder}
+              role="combobox"
+              aria-expanded={suggestStatus !== 'idle'}
+              aria-controls="seed-suggestions"
+              aria-autocomplete="list"
+              aria-label={m.seedPicker.placeholder}
+              autoComplete="off"
+              disabled={busy}
+              className="font-display w-full bg-transparent pb-4 font-extrabold text-ink caret-lemon outline-none placeholder:text-[color:rgba(38,49,42,0.38)] disabled:text-[color:rgba(38,49,42,0.55)]"
+              style={{ fontSize: 'clamp(28px, 4.2vw, 56px)', lineHeight: 1.1, letterSpacing: '-0.025em' }}
+            />
+            {/* 밑줄. 유휴 상태에서는 옅은 잎색, 포커스·입력 중에는 진한 잎색,
+                큐레이션 중에는 왼쪽부터 차오르는 진행 막대. */}
+            <div
+              aria-hidden
+              className="absolute inset-x-0 bottom-0 h-1 rounded-full"
+              style={{ background: busy ? 'rgba(63,122,78,0.22)' : query ? 'var(--leaf)' : 'rgba(63,122,78,0.3)' }}
+            />
+            {busy && startedAt !== null ? (
+              <div className="absolute inset-x-0 bottom-0">
+                <CurationProgress startedAt={startedAt} variant="bar" />
+              </div>
+            ) : null}
+          </div>
+
+          {!busy ? (
+            <div className="font-korean flex flex-wrap items-center gap-4 text-[15px] font-medium text-[color:var(--muted-foreground)]">
+              <span>{m.seedPicker.enterHint}</span>
+              <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:rgba(38,49,42,0.3)]" />
+              <span>{m.seedPicker.arrowHint}</span>
+              {picked ? (
+                <>
+                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:rgba(38,49,42,0.3)]" />
+                  <span className="text-ink">{m.seedPicker.picked(picked.artist, picked.name)}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPicked(null)
+                      inputRef.current?.focus()
+                    }}
+                    className="rounded-full bg-tint px-3.5 py-1.5 text-[13px] font-semibold text-leaf-deep transition-colors hover:bg-lime focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
+                  >
+                    {m.seedPicker.clearPicked}
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : null}
-          {listOpen && (focused || suggestStatus === 'searching') ? (
-            <SeedSuggestions
-              status={suggestStatus}
-              items={suggestions}
-              activeIndex={activeIndex}
-              onPick={pick}
-              onHover={setActiveIndex}
-            />
-          ) : null}
         </div>
 
-        {picked && !busy ? (
-          <div className="flex items-center gap-3 font-mono text-xs text-[color:var(--muted-foreground)]">
-            <span>{m.seedPicker.picked(picked.artist, picked.name)}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setPicked(null)
-                inputRef.current?.focus()
-              }}
-              className="underline-offset-2 hover:underline"
-            >
-              {m.seedPicker.clearPicked}
-            </button>
+        {listOpen ? (
+          <SeedSuggestions
+            status={suggestStatus}
+            items={suggestions}
+            activeIndex={activeIndex}
+            onPick={pick}
+            onHover={setActiveIndex}
+          />
+        ) : null}
+
+        {busy && startedAt !== null ? <CurationProgress startedAt={startedAt} /> : null}
+
+        {!busy ? (
+          <div className="flex flex-wrap gap-3">
+            {m.seedChips.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => {
+                  setQuery(chip.query)
+                  void send(chip.query)
+                }}
+                className="font-korean h-13 rounded-full bg-tint px-7 text-base font-semibold text-ink transition-colors duration-200 hover:bg-lime focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
+              >
+                {chip.label}
+              </button>
+            ))}
           </div>
         ) : null}
-
-        {busy && startedAt !== null ? (
-          <CurationProgress startedAt={startedAt} variant="text" />
-        ) : null}
-
-        <div className="flex gap-3 flex-wrap">
-          {m.seedChips.map((chip) => (
-            <button
-              key={chip.label}
-              type="button"
-              onClick={() => {
-                setQuery(chip.query)
-                void send(chip.query)
-              }}
-              disabled={busy}
-              className="font-korean-sans px-4 py-2 rounded-full border border-[color:var(--border)] text-xs hover:border-[color:var(--foreground)] transition-colors disabled:opacity-50"
-            >
-              {chip.label}
-            </button>
-          ))}
-        </div>
       </form>
 
       {error ? (
-        <div
-          className="font-korean-sans mt-8 border-l-2 px-4 py-3 text-sm"
-          style={{
-            borderColor: 'var(--film-red)',
-            backgroundColor: 'rgba(161, 52, 42, 0.1)',
-            color: 'var(--foreground)',
-          }}
-        >
-          {error}
+        <div className="flex max-w-[720px] flex-col gap-3.5 rounded-[2rem] bg-card p-8">
+          <div className="flex items-center gap-3">
+            <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-alert">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M10 5.5V11" stroke="#FBFAF3" strokeWidth="2.4" strokeLinecap="round" />
+                <circle cx="10" cy="14.6" r="1.4" fill="#FBFAF3" />
+              </svg>
+            </span>
+            <span className="font-display text-xl font-semibold text-ink">{m.pipeline.unknown.title}</span>
+          </div>
+          <p className="font-korean text-base leading-relaxed text-[color:var(--muted-foreground)]">{error}</p>
         </div>
       ) : null}
 
       {response ? (
-        <div className="pt-8 space-y-8">
+        <div className="flex flex-col gap-6">
           {response.kind === 'kinship_curate' ? (
-            <div className="bg-[color:var(--card)] p-8 rounded border border-[color:var(--border)]">
-              <blockquote
-                className="font-korean-serif italic leading-relaxed mb-6"
-                style={{
-                  fontSize: '24px',
-                  lineHeight: '1.55',
-                  color: 'rgba(244, 239, 230, 0.9)',
-                }}
-              >
-                {stripMarkdownEmphasis(response.lineage_notes)}
+            <div className="flex max-w-[900px] flex-col gap-7 rounded-[2.5rem] bg-card p-9">
+              <blockquote className="font-korean text-2xl font-medium leading-relaxed text-ink">
+                {cleanLlmText(response.lineage_notes)}
               </blockquote>
 
-              <div className="space-y-6 mb-8">
+              <div className="flex flex-col gap-5">
                 {CATEGORY_ORDER.map((cat) => {
                   const items = response.categories[cat]
                   if (!items || items.length === 0) return null
                   return (
-                    <div key={cat} className="space-y-2">
-                      <div className="font-mono uppercase tracking-widest text-[10px] text-[color:var(--muted-foreground)]">
-                        {m.curation.categories[cat]}
+                    <div key={cat} className="flex flex-col gap-2.5">
+                      <div className="flex items-center gap-3">
+                        <span
+                          aria-hidden
+                          className="h-3 w-3 shrink-0 rounded-full"
+                          style={{ background: CATEGORY_COLOR[cat] }}
+                        />
+                        <span className="font-korean text-sm font-semibold text-ink">
+                          {m.curation.categories[cat]}
+                        </span>
                       </div>
-                      <div className="space-y-2">
+                      <div className="flex flex-col gap-2 pl-6">
                         {items.map((t) => (
                           <div key={t.id} className="flex items-center gap-3">
                             {t.coverUrl ? (
@@ -276,34 +308,17 @@ export function HomeChat() {
                                 width={44}
                                 height={44}
                                 loading="lazy"
-                                className="shrink-0 block"
-                                style={{
-                                  width: 44,
-                                  height: 44,
-                                  objectFit: 'cover',
-                                }}
+                                className="h-11 w-11 shrink-0 rounded-xl object-cover"
                               />
                             ) : (
-                              <div
-                                className="shrink-0"
-                                style={{
-                                  width: 44,
-                                  height: 44,
-                                  background: 'rgba(244,239,230,0.05)',
-                                }}
-                              />
+                              <span aria-hidden className="h-11 w-11 shrink-0 rounded-xl bg-tint" />
                             )}
-                            <div className="flex items-baseline gap-3 min-w-0">
-                              <span
-                                className="font-serif truncate"
-                                style={{ fontSize: '16px' }}
-                              >
-                                {t.name}
-                              </span>
-                              <span className="font-mono text-xs text-[color:var(--muted-foreground)] truncate">
+                            <span className="flex min-w-0 flex-col gap-0.5">
+                              <span className="font-display truncate text-[17px] text-ink">{t.name}</span>
+                              <span className="font-korean truncate text-[13px] font-medium text-[color:var(--muted-foreground)]">
                                 {t.artist}
                               </span>
-                            </div>
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -314,9 +329,9 @@ export function HomeChat() {
 
               <Link
                 href={`/curations/${response.curationId}`}
-                className="font-mono text-sm hover:text-[color:var(--accent)] transition-colors"
+                className="font-korean inline-flex h-13 w-fit items-center rounded-full bg-leaf-deep px-7 text-base font-bold text-ink-inverse transition-colors duration-200 hover:bg-leaf-hover focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
               >
-                → 결과 보기
+                {m.curation.actions.openResult}
               </Link>
             </div>
           ) : null}
@@ -329,38 +344,34 @@ export function HomeChat() {
                 // happy without forcing every entry to share the same shape.
                 const altBody = (copy as { altBody?: string }).altBody
                 const actionHref = (copy as { actionHref?: string }).actionHref
-                const actionLabel = (copy as { actionLabel?: string })
-                  .actionLabel
+                const actionLabel = (copy as { actionLabel?: string }).actionLabel
                 return (
-                  <div
-                    className="border-l-2 px-5 py-4 space-y-3"
-                    style={{
-                      borderColor: 'var(--film-red)',
-                      backgroundColor: 'rgba(161, 52, 42, 0.08)',
-                    }}
-                  >
-                    <div
-                      className="font-korean-sans text-sm"
-                      style={{ color: 'var(--foreground)' }}
-                    >
-                      {copy.title}
+                  <div className="flex max-w-[720px] flex-col gap-3.5 rounded-[2rem] bg-card p-8">
+                    <div className="flex items-center gap-3">
+                      <span
+                        aria-hidden
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-alert"
+                      >
+                        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                          <path d="M10 5.5V11" stroke="#FBFAF3" strokeWidth="2.4" strokeLinecap="round" />
+                          <circle cx="10" cy="14.6" r="1.4" fill="#FBFAF3" />
+                        </svg>
+                      </span>
+                      <span className="font-display text-xl font-semibold text-ink">{copy.title}</span>
                     </div>
-                    <p className="font-korean-sans text-sm leading-relaxed text-[color:var(--muted-foreground)]">
+                    <p className="font-korean text-base leading-relaxed text-[color:var(--muted-foreground)]">
                       {copy.body}
                     </p>
                     {actionHref && actionLabel ? (
                       <Link
                         href={actionHref}
-                        className="font-mono text-xs underline-offset-2 hover:underline"
-                        style={{ color: 'var(--accent)' }}
+                        className="font-korean w-fit rounded-full bg-tint px-5 py-2.5 text-sm font-semibold text-leaf-deep transition-colors hover:bg-lime focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
                       >
-                        → {actionLabel}
+                        {actionLabel}
                       </Link>
                     ) : null}
                     {altBody ? (
-                      <p className="font-korean-sans text-xs text-[color:var(--muted-foreground)] pt-1">
-                        {altBody}
-                      </p>
+                      <p className="font-korean text-sm text-[color:var(--muted-foreground)]">{altBody}</p>
                     ) : null}
                   </div>
                 )
@@ -368,33 +379,40 @@ export function HomeChat() {
             : null}
 
           {response.kind === 'kinship_curate_cached' ? (
-            <div
-              className="border-l-2 px-5 py-4 space-y-3"
-              style={{ borderColor: 'var(--accent)', backgroundColor: 'rgba(201, 166, 93, 0.06)' }}
-            >
-              <div className="font-korean-sans text-sm" style={{ color: 'var(--foreground)' }}>
-                {m.pipeline.duplicateSeed.title}
+            <div className="flex max-w-[720px] flex-col gap-3.5 rounded-[2rem] bg-card p-8">
+              <div className="flex items-center gap-3">
+                <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lime">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                    <path
+                      d="M5 10.5L8.4 14L15 7"
+                      stroke="#26312A"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </span>
+                <span className="font-display text-xl font-semibold text-ink">{m.pipeline.duplicateSeed.title}</span>
               </div>
-              <p className="font-korean-sans text-sm leading-relaxed text-[color:var(--muted-foreground)]">
+              <p className="font-korean text-base leading-relaxed text-[color:var(--muted-foreground)]">
                 {m.pipeline.duplicateSeed.body}
               </p>
               <Link
                 href={`/curations/${response.curationId}`}
-                className="font-mono text-xs underline-offset-2 hover:underline"
-                style={{ color: 'var(--accent)' }}
+                className="font-korean inline-flex h-12 w-fit items-center rounded-full bg-leaf-deep px-6 text-[15px] font-bold text-ink-inverse transition-colors duration-200 hover:bg-leaf-hover focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
               >
-                → {m.pipeline.duplicateSeed.action}
+                {m.pipeline.duplicateSeed.action}
               </Link>
             </div>
           ) : null}
 
           {response.kind === 'small_talk' ? (
-            <div className="font-korean-sans text-sm text-[color:var(--muted-foreground)]">
+            <p className="font-korean max-w-[720px] rounded-[2rem] bg-card p-8 text-base leading-relaxed text-ink">
               {response.notice}
-            </div>
+            </p>
           ) : null}
         </div>
       ) : null}
-    </>
+    </section>
   )
 }

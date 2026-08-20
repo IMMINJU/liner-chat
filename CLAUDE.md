@@ -138,17 +138,39 @@ DB 작업 시 `DATABASE_URL`이 `.env.local`에 있어야 한다. drizzle.config
 
 ## 디자인 규약
 
-본문은 [docs/design-system.md](docs/design-system.md). 아래는 어기면 안 되는 것만.
+본문은 [docs/design-system.md](docs/design-system.md). 2026-08-21 전면 개편됐다.
+아래는 어기면 안 되는 것만.
 
-- **다크 테마 하나.** 라이트 모드·`prefers-color-scheme` 지원 안 함.
-- **팔레트**: BG `#0B0B0E`/`#15151A`, FG `#F4EFE6`, teal `#3B6B73`, mustard `#C9A65D`, film-red `#A1342A`.
-- **강조는 mustard 하나.** 우리 UI에 초록(`#1DB954`)을 쓰지 않는다. 화면의 유일한 초록은 임베드 안의 재생 버튼이고 우리가 못 바꾼다.
-- **폰트 6종 고정**: display(DM Serif) / serif(Playfair) / sans(Inter) / mono(JetBrains Mono) / korean-serif(Noto Serif KR) / korean-sans(Noto Sans KR). 새 폰트 추가 금지. 헤드라인은 serif, 메타는 mono, 한국어 본문은 korean-serif.
-- **글자 크기는 짝수 px만, 최소 8px** (2026-08-16). 홀수(9·11·13·15·17px) 금지, clamp의 최소·최대값도 짝수. 쓰는 값은 8/10/12/14/16/18/20/24/26/48/72px이고 Tailwind `text-xs`·`text-sm`·`text-base`가 루트 16px 기준 12·14·16px로 떨어진다.
-- **필름 그레인**은 `body::before` 3%. 칩은 투명 배경 + 1px 테두리. 괘선은 페이드 그라디언트. 그림자는 시드 커버 한 곳뿐.
-- **임베드는 페이지당 하나**, 하단 독에 고정(`?theme=0`, 카드색 `#1F1F1F`, 높이 80px). 트랙 항목에 임베드를 넣지 않는다. 항목의 재생 버튼은 우리가 그리고 `EmbedController.loadEntity`로 그 하나를 갈아끼운다.
-- **카테고리 표시 이름**(내부 enum·DB·프롬프트는 그대로): influence=뿌리가 된 곡, peer=같은 시기의 곡, descendant=이어받은 곡, kinship=**멀리서 닮은 곡**. 화면에서 `친족`은 쓰지 않는다. mono 병기(`· KINSHIP 3`)와 kinship 앞 `the crossing`은 유지.
-- 에러는 모달 X. film-red 왼쪽 2px 선 + 옅은 배경.
+- **밝은 지면 하나.** paper `#F5F4EC`. 다크 테마도 `prefers-color-scheme`도 지원 안 함.
+  (이전의 다크 필름 톤은 폐지됐다.)
+- **색은 지면을 덮지 않고 경계가 있는 자리에만.** 색이 크게 깔리는 곳은 페이지당 둘뿐 —
+  시드 히어로 패널(leaf)과 kinship 패널(lemon). 나머지 카테고리는 번호 원과 3px 괘선으로만.
+- **팔레트**: paper `#F5F4EC` / card `#FFFFFF` / ink `#26312A` / leaf `#3F7A4E` /
+  leaf-deep `#2C4A38` / lemon `#F2C230` / lime `#BCD24A` / sky `#8FC3DC` / tint `#E9EEDF`.
+  카테고리 색은 influence=leaf, peer=sky, descendant=lime, kinship=lemon.
+- **색면 위 글자는 밝기를 뒤집지 않고 전부 ink.** 밝게 뒤집는 곳은 leaf 패널과 재생 독 둘뿐.
+- **Spotify 초록 `#1DB954`을 쓰지 않는다.** (예전 조항인 "초록 금지"는 폐지 — leaf가 기준색이다.
+  임베드 안의 초록은 우리가 못 바꾼다.)
+- **폰트 2종 고정**: Bricolage Grotesque(라틴·숫자·헤드라인) / Gothic A1(한국어).
+  새 폰트 추가 금지. 한국어 헤드라인은 Gothic A1 900. 폰트 자체는 아직 확정이 아니고
+  `app/layout.tsx`의 next/font 호출 두 줄만 갈아끼우면 바뀐다(컴포넌트는 CSS 변수만 참조).
+- **글자 크기는 짝수 px만, 최소 12px.** clamp의 최소·최대값도 짝수.
+- **직각과 1px 테두리 금지.** 면은 언제나 둥글다(sm 14 / md 22 / lg 32 / panel 48 / pill).
+  **그림자 금지** — 지면과 카드의 색 차이가 층을 만들고, 선택·재생 중은 3px 링으로 표시한다.
+  필름 그레인·페이드 괘선·투명 칩은 전부 제거됐다.
+- **포커스는 `:focus-visible`에 3px leaf outline + 3px offset.** 노란 패널 안에서는 ink.
+- **아이콘 8종**(play/pause/chevron/back/search/alert/check/list), 24px 격자·획 2px.
+  **이모지 금지.**
+- **홈 입력은 검색바가 아니라 큰 글자 한 줄.** 흰 pill + 오른쪽 CTA 형태 금지. 제출은 Enter.
+  밑줄 4px이 큐레이션 중에는 그대로 진행 막대가 된다.
+- **임베드는 페이지당 하나**, 하단 독에 고정(`?theme=0`, 카드색 `#1F1F1F`, 높이 80px).
+  약관상 가릴 수 없으므로 숨기지 않는다. 트랙 항목에 임베드를 넣지 않는다.
+- **카테고리 표시 이름**(내부 enum·DB·프롬프트는 그대로): influence=뿌리가 된 곡,
+  peer=같은 시기의 곡, descendant=이어받은 곡, kinship=**멀리서 닮은 곡**.
+  화면에서 `친족`은 쓰지 않는다. kinship 패널 안 `the crossing` pill은 유지.
+- 에러는 모달 X. 흰 카드 안에 alert 원 + 제목 + 본문.
+- 큐레이션 진행 화면은 제품의 절반이다(최대 5분). 완료 체크를 찍지 않고, 막대는 97%에서
+  멈추며, 경과와 상한을 같이 적는다.
 
 ## 스타일/관행
 

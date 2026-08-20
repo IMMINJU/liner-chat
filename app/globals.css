@@ -1,60 +1,99 @@
 @import "tailwindcss";
 
 /* ===========================================================================
- * Liner Chat — 다크 테마 하나. 규약은 docs/design-system.md.
- * 강조는 mustard 하나이고, 우리 UI에 초록은 쓰지 않는다.
+ * Liner Chat — 밝은 지면 하나. 규약은 docs/design-system.md.
+ *
+ * 색은 지면을 덮지 않고 경계가 있는 자리에만 들어간다. 색이 크게 깔리는 곳은
+ * 시드 패널(leaf)과 kinship 패널(lemon) 둘뿐이고, 나머지 카테고리는 번호 원과
+ * 3px 괘선으로만 나타난다.
  * ========================================================================= */
 
 :root {
   --font-size: 16px;
 
-  /* Palette */
-  --background: #0B0B0E;
-  --background-alt: #15151A;
-  --foreground: #F4EFE6;
-  --card: #15151A;
-  --card-foreground: #F4EFE6;
-  --popover: #15151A;
-  --popover-foreground: #F4EFE6;
-  --primary: #F4EFE6;
-  --primary-foreground: #0B0B0E;
-  --secondary: #3B6B73;             /* bruised teal */
-  --secondary-foreground: #F4EFE6;
-  --muted: rgba(244, 239, 230, 0.3);
-  --muted-foreground: rgba(244, 239, 230, 0.6);
-  --accent: #C9A65D;                /* bleached mustard */
-  --accent-foreground: #0B0B0E;
-  --destructive: #A1342A;           /* film red */
-  --destructive-foreground: #F4EFE6;
-  --border: rgba(244, 239, 230, 0.1);
-  --input: transparent;
-  --input-background: rgba(244, 239, 230, 0.05);
-  /* 우리 UI에서는 안 쓴다. 임베드 안의 재생 버튼 색이라 참조용으로만 남긴다. */
+  /* Palette — 잎 / 레몬 / 라임 / 하늘 */
+  --paper: #F5F4EC;                 /* 모든 화면의 지면 */
+  --card: #FFFFFF;                  /* 트랙 항목, 곡 목록, 문서 카드 */
+  --ink: #26312A;                   /* 본문 글자, 재생 독. 순검정 아님 */
+  --ink-inverse: #FBFAF3;           /* 초록 패널과 독 위의 글자 */
+  --leaf: #3F7A4E;                  /* 기준색. 시드 패널, influence, 곡 설명 */
+  --leaf-deep: #2C4A38;             /* 버튼, 칩 글자 */
+  --leaf-hover: #1E3527;            /* 버튼 hover */
+  --lemon: #F2C230;                 /* kinship 패널, 커서, 워드마크 점 */
+  --lemon-tint: #FAEBC2;            /* kinship 커버 자리 */
+  --lime: #BCD24A;                  /* descendant, 재생 중 표시 */
+  --sky: #8FC3DC;                   /* peer */
+  --sky-tint: #E3EDF3;              /* peer 커버 자리 */
+  --tint: #E9EEDF;                  /* 칩, 재생 원, 커버 자리 */
+  --tint-warm: #E7E5D8;             /* 고르지 않은 목록 항목의 커버 자리 */
+  --disabled: #E2E0D3;              /* 잠긴 버튼 */
+  --alert: #C4562F;                 /* 에러 아이콘 */
+
+  /* 우리 UI에서는 안 쓴다. 임베드 안의 재생 버튼 색이라 참조용으로만 남긴다.
+   * 규약은 "초록 금지"가 아니라 "이 초록 금지"다 — leaf는 훨씬 어둡고 채도가
+   * 낮아 임베드 안 초록과 구분된다. */
   --spotify-green: #1DB954;
-  --teal: #3B6B73;
-  --mustard: #C9A65D;
-  --film-red: #A1342A;
+  /* Spotify 임베드(?theme=0) 카드의 실측색. 독이 이 색을 감싼다. */
+  --embed: #1F1F1F;
+
+  /* shadcn 호환 별칭 — 위 팔레트를 가리킨다 */
+  --background: var(--paper);
+  --background-alt: var(--card);
+  --foreground: var(--ink);
+  --card-foreground: var(--ink);
+  --popover: var(--card);
+  --popover-foreground: var(--ink);
+  --primary: var(--leaf-deep);
+  --primary-foreground: var(--ink-inverse);
+  --secondary: var(--tint);
+  --secondary-foreground: var(--ink);
+  --muted: rgba(38, 49, 42, 0.4);
+  --muted-foreground: rgba(38, 49, 42, 0.66);
+  --accent: var(--leaf);
+  --accent-foreground: var(--ink-inverse);
+  --destructive: var(--alert);
+  --destructive-foreground: var(--ink-inverse);
+  --border: rgba(38, 49, 42, 0.12);
+  --input: transparent;
+  --input-background: transparent;
 
   /*
    * --font-* variables are owned by next/font (app/layout.tsx) and then
-   * augmented by an inline <style> in <head> that prepends the matching
-   * Korean family before the generic fallback. Hardcoding default values
-   * here would override that chain — DevTools confirmed the previous
-   * version was clipping Hangul down to OS Malgun Gothic for exactly that
-   * reason.
+   * augmented by an inline <style> in <head> that prepends the Korean family
+   * before the generic fallback. Hardcoding default values here would
+   * override that chain.
    */
 
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --ring: rgba(244, 239, 230, 0.3);
-  --radius: 0.625rem;
+  --ring: var(--leaf);
+  /* 면은 언제나 둥글다. 직각과 1px 테두리는 쓰지 않는다. */
+  --radius: 1.375rem;               /* md 22px */
+  --radius-panel: 3rem;             /* 색 패널 48px */
 }
 
 @theme inline {
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-ink-inverse: var(--ink-inverse);
+  --color-leaf: var(--leaf);
+  --color-leaf-deep: var(--leaf-deep);
+  --color-leaf-hover: var(--leaf-hover);
+  --color-lemon: var(--lemon);
+  --color-lemon-tint: var(--lemon-tint);
+  --color-lime: var(--lime);
+  --color-sky: var(--sky);
+  --color-sky-tint: var(--sky-tint);
+  --color-tint: var(--tint);
+  --color-tint-warm: var(--tint-warm);
+  --color-disabled: var(--disabled);
+  --color-alert: var(--alert);
+  --color-embed: var(--embed);
+
   --color-background: var(--background);
   --color-background-alt: var(--background-alt);
   --color-foreground: var(--foreground);
-  --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
@@ -72,14 +111,11 @@
   --color-input: var(--input);
   --color-input-background: var(--input-background);
   --color-spotify-green: var(--spotify-green);
-  --color-teal: var(--teal);
-  --color-mustard: var(--mustard);
-  --color-film-red: var(--film-red);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-sm: 0.875rem;            /* 14px */
+  --radius-md: 1.375rem;            /* 22px */
+  --radius-lg: 2rem;                /* 32px */
+  --radius-xl: var(--radius-panel); /* 48px */
 }
 
 @layer base {
@@ -91,8 +127,8 @@
   }
 
   body {
-    background-color: var(--background);
-    color: var(--foreground);
+    background-color: var(--paper);
+    color: var(--ink);
     /* font-family chain (Latin → Korean → generic) defined further down. */
     position: relative;
     /* Prefer dvh (dynamic viewport) so the iOS Safari address bar collapsing
@@ -118,40 +154,35 @@
     height: 100dvh;
   }
 
-  /* Subtle film grain overlay — applied at the page edge, behind interactive
-   * surfaces (z-index high so it sits above background but doesn't intercept
-   * clicks). 3% opacity per design spec. */
-  body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.03'/%3E%3C/svg%3E");
-    pointer-events: none;
-    z-index: 9999;
-  }
+  /*
+   * 폰트 2종. Outfit이 라틴·숫자, Noto Sans KR이 한국어를 맡는다.
+   * Korean fallback is wired in app/layout.tsx via next/font's `fallback`
+   * option, so --font-display already evaluates to a chain that includes the
+   * Korean family before the generic fallback.
+   */
+  .font-display { font-family: var(--font-display); font-weight: 800; letter-spacing: -0.025em; }
+  .font-semi { font-family: var(--font-display); font-weight: 600; }
+  .font-korean { font-family: var(--font-korean); }
+  /* 숫자가 세로로 줄 맞아야 하는 자리(연도, 개수, 경과 시간) */
+  .tnum { font-family: var(--font-display); font-weight: 500; font-variant-numeric: tabular-nums; }
 
   /*
-   * Korean fallback is wired in app/layout.tsx via next/font's `fallback`
-   * option, so each Latin --font-* variable already evaluates to a chain
-   * that includes the matching Noto family before the generic fallback.
-   * Chaining a second var() here would be dead code (and CSS parsers
-   * don't reliably merge chained var()s anyway), so the utilities just
-   * point at the variables directly.
+   * Tailwind v4는 프리플라이트에서 button의 cursor를 default로 되돌린다.
+   * 누를 수 있는 것에는 손가락 커서가 붙어야 하므로 여기서 되살린다.
    */
-  .font-display { font-family: var(--font-display); }
-  .font-serif { font-family: var(--font-serif); }
-  .font-sans { font-family: var(--font-sans); }
-  .font-mono { font-family: var(--font-mono); }
-  .font-korean-serif { font-family: var(--font-korean-serif); }
-  .font-korean-sans { font-family: var(--font-korean-sans); }
-
-  /* Body picks up the sans chain so loose text (no font-* utility) still
-   * renders Hangul in Noto Sans KR. */
-  body {
-    font-family: var(--font-sans);
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  a[href],
+  label[for],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
   }
 
-  /* 재생 중인 트랙의 인덱스 자리에 서는 이퀄라이저 막대. 세 막대가 서로 다른
+  /* 재생 중인 트랙의 번호 자리에 서는 이퀄라이저 막대. 세 막대가 서로 다른
    * 주기로 오르내려서 규칙이 눈에 띄지 않게 한다. */
   @keyframes eq-bar {
     0%,
@@ -176,8 +207,7 @@
 }
 
 /*
- * 스크롤바. OS 기본 막대는 어두운 지면 위에서 밝은 띠로 튄다. 6px 폭에
- * 트랙은 비우고 손잡이만 --border로 둔다.
+ * 스크롤바. 6px 폭에 트랙은 비우고 손잡이만 --border로 둔다.
  *
  * `@layer base` 안이 아니라 레이어 밖에 둔다 — 레이어 안에 넣었을 때
  * 컴파일 결과물에서 -webkit-scrollbar 규칙이 통째로 빠졌다(실측).

@@ -1,9 +1,11 @@
 import { ImageResponse } from 'next/og'
 
 /**
- * Apple touch icon — iOS home screen, Safari pinned tab, share sheets.
- * Same composition as the favicon at 180px so the glyph reads as a poster
- * frame rather than a tiny tab marker.
+ * Apple touch icon — iOS 홈 화면, Safari 고정 탭, 공유 시트.
+ * 파비콘과 같은 구성이되 180px이라 워드마크를 통째로 쓴다.
+ *
+ * iOS가 모서리를 알아서 깎으므로 여기서 반경을 주지 않는다(주면 이중으로 깎여
+ * 지면색 테두리가 생긴다).
  */
 export const size = { width: 180, height: 180 }
 export const contentType = 'image/png'
@@ -16,41 +18,35 @@ export default function AppleIcon() {
           width: '100%',
           height: '100%',
           display: 'flex',
-          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#0B0B0E',
-          color: '#F4EFE6',
-          fontFamily: 'serif',
-          letterSpacing: '-0.02em',
-          position: 'relative',
+          background: '#3F7A4E',
+          color: '#FBFAF3',
+          fontFamily: 'sans-serif',
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 130,
-            fontWeight: 400,
-            lineHeight: 1,
-            paddingBottom: 6,
-          }}
-        >
-          L
-        </div>
-        <div
-          style={{
-            position: 'absolute',
-            bottom: 18,
-            display: 'flex',
-            fontSize: 10,
-            fontFamily: 'monospace',
-            letterSpacing: '0.18em',
-            color: 'rgba(244, 239, 230, 0.55)',
-          }}
-        >
-          LINER · CHAT
+        <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+          <div
+            style={{
+              display: 'flex',
+              fontSize: 86,
+              fontWeight: 800,
+              lineHeight: 1,
+              letterSpacing: '-0.04em',
+            }}
+          >
+            Liner
+          </div>
+          <div
+            style={{
+              width: 16,
+              height: 16,
+              borderRadius: 999,
+              background: '#F2C230',
+              marginLeft: 8,
+              marginBottom: 6,
+            }}
+          />
         </div>
       </div>
     ),
