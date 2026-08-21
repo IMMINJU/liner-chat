@@ -25,6 +25,23 @@ export function stripMarkdownEmphasis(s: string): string {
   return s.replace(/\*{1,2}([^*]+)\*{1,2}/g, '$1')
 }
 
+/**
+ * tool 호출 원문이 값 안으로 새어 들어온 것을 잘라낸다.
+ *
+ * 2026-08-21 실측: Sonnet 5가 tool 호출을 제대로 된 tool_use 블록 대신 XML 비슷한
+ * 텍스트로 흘리는 경우가 있고, 그러면 첫 파라미터(lineage_notes)가 나머지를 통째로
+ * 삼킨다 — 큐레이션 261~263의 노트 끝에 `</lineage_notes><parameter name=...>`가
+ * 그대로 붙어 사용자에게 노출됐다.
+ *
+ * 값에는 태그가 들어갈 이유가 없으므로 닫는 태그나 `<parameter` 가 처음 나오는
+ * 지점에서 자른다. 생성 시점(kinship.ts)과 렌더 시점 양쪽에서 쓴다 — 렌더 쪽은
+ * 이미 저장된 과거 행까지 정리하기 위함.
+ */
+export function stripToolArtifacts(s: string): string {
+  const cut = s.search(/<\/[a-z_][\w-]*>|<parameter|<\/?(?:function_calls|invoke)/i)
+  return (cut === -1 ? s : s.slice(0, cut)).trim()
+}
+
 const KST = 'Asia/Seoul'
 
 const ABS_FORMAT = new Intl.DateTimeFormat('ko-KR', {
@@ -99,4 +116,28 @@ export function formatRelativeKo(
   if (day === 1) return '어제'
   if (day < 7) return `${day}일 전`
   return formatDateKst(date)
+}
+
+/**
+ * LLM 생성 텍스트를 화면에 내보내기 전 한 번에 정리한다.
+ * 마크다운 강조 제거 + tool 호출 원문 절단. 생성 시점(kinship.ts)과 렌더 시점
+ * 양쪽에서 이 함수만 부른다 — 둘이 어긋나면 과거 행이 정리되지 않는다.
+ */
+export function cleanLlmText(s: string): string {
+  return stripToolArtifacts(stripMarkdownEmphasis(s))
+}
+
+/**
+ * 첫 문장과 나머지를 나눈다.
+ *
+ * lineage_notes는 프롬프트가 2~3문장을 요구하지만 실제로는 대여섯 문장이 오는 일이
+ * 잦다. 전체를 큰 글자로 두면 문단 벽이 되어 오히려 안 읽히므로, 첫 문장(= 이 큐레이션의
+ * 주장)만 크게 두고 나머지는 본문 크기로 내린다. 길이에 상관없이 위계가 유지된다.
+ *
+ * 문장 끝을 못 찾으면 전부를 첫 문장으로 본다(짧은 노트는 그대로 크게).
+ */
+export function splitLeadSentence(s: string): { lead: string; rest: string } {
+  const m = s.match(/^([\s\S]*?[.!?])\s+([\s\S]+)$/)
+  if (!m) return { lead: s.trim(), rest: '' }
+  return { lead: m[1].trim(), rest: m[2].trim() }
 }

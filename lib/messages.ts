@@ -18,6 +18,8 @@ export const messages = {
     title: 'Liner Chat',
     wordmark: 'Liner',
     tagline: '한 곡에서 시작해 멀리 닮은 곡까지 따라가는 큐레이션.',
+    /** 헤더 오른쪽 칩. 이 앱에 로그인이 없다는 사실을 먼저 알린다. */
+    noLogin: '로그인 없이 바로',
   },
 
   /*
@@ -42,18 +44,27 @@ export const messages = {
     } as const,
     /** kinship 섹션 위 이탤릭 부제. 이 페이지에서 한 번 나오는 전환 신호. */
     kinshipKicker: 'the crossing',
+    /** kinship 패널 안, 섹션 제목 아래 한 줄 */
+    kinshipLead: '장르도 시대도 다른데 같은 원형을 쓰는 곡들입니다. 이 큐레이션의 목적지예요.',
+    /** 섹션 헤더 오른쪽 개수 pill (예: 3곡) */
+    trackCount: (n: number) => `${n}곡`,
     actions: {
       digDeeper: '더 파보기',
+      openResult: '결과 보기',
+      digLocked: '다른 곡을 파는 중이에요',
       play: '재생',
       share: '공유',
       back: '뒤로',
     },
     seedLabel: 'SEED',
+    /** 큐레이터 노트 위 라벨 */
+    notesLabel: '큐레이터 노트',
+    /** 헤더·푸터의 큐레이션 번호 (예: 큐레이션 #248) */
+    label: (id: number) => `큐레이션 #${id}`,
     nowDigging: 'NOW DIGGING',
     playerEmpty: '트랙을 선택하면 여기서 재생됩니다',
-    /** 하단 독의 위치 표기 (예: 04 / 10) */
-    playingPosition: (index: number, total: number) =>
-      `${String(index).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
+    /** 하단 독의 위치 표기 (예: 9번째 · 멀리서 닮은 곡) */
+    playingPosition: (index: number, total: number) => `${index}번째 / 전체 ${total}곡`,
     parentBreadcrumb: (artistTrack: string) => `← 이전 기준 곡: ${artistTrack}`,
     notFound: '존재하지 않는 큐레이션이에요.',
     statsLine: (s: {
@@ -80,7 +91,14 @@ export const messages = {
 
   chat: {
     heading: '오늘은 어디를 파볼까요?',
+    /**
+     * 홈 헤드라인. 화면에서 가장 큰 글자라 줄바꿈 위치를 자동에 맡기지 않는다
+     * (좁은 폭에서 "파볼" / "까요?"로 잘리면 읽히지 않는다).
+     */
+    headingLines: ['오늘은 어디를', '파볼까요?'] as const,
     recentHeading: '최근 디깅',
+    /** 최근 디깅 패널 제목 옆 부제 */
+    recentSubheading: '이어서 파보기',
     recentEmpty: {
       title: '아직 디깅 기록이 없어요',
       body: '위에서 곡을 하나 골라보세요.',
@@ -138,6 +156,9 @@ export const messages = {
   seedPicker: {
     placeholder: '가수 제목 (예: Tame Impala Elephant)',
     hint: '↑ ↓ 로 고르고 Enter. 목록 없이 Enter를 치면 문장 그대로 보내요.',
+    /** 입력 줄 아래 두 조각으로 나눠 붙는 짧은 안내 */
+    enterHint: '가수와 곡 제목을 적고 Enter',
+    arrowHint: '↑ ↓ 로 아래 목록에서 고르기',
     searching: '찾는 중…',
     noMatches: '검색 결과가 없어요. 철자를 바꾸거나 문장으로 보내보세요.',
     failed: '곡 검색이 잠시 안 돼요. 문장으로 보내면 서버가 대신 찾아요.',

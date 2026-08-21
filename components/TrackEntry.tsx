@@ -2,18 +2,20 @@
 
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { stripMarkdownEmphasis } from '@/lib/format'
+import { cleanLlmText } from '@/lib/format'
 import { messages as m, pipelineErrorFor } from '@/lib/messages'
 import { CurationProgress } from './CurationProgress'
 import { useDigging } from './DiggingProvider'
 import { usePlayer } from './player/PlayerProvider'
 
 /*
- * 트랙 항목. 카드가 아니라 지면 위의 한 단락이다 — 박스도 채움도 없고 아래
- * 헤어라인 하나로만 나뉜다. 임베드는 여기 없다(페이지에 하나, 하단 독).
+ * 트랙 항목. 지면 위에 뜬 흰 카드다. 카테고리마다 달라지는 건 커버 자리의 옅은
+ * 색 하나뿐이고 나머지는 어느 섹션에서나 같다 — 그래서 이 컴포넌트를 카테고리별로
+ * 분기하지 않는다.
  *
- * 재생 어포던스는 왼쪽 mono 인덱스 번호다. hover하면 재생 삼각형으로 바뀐다.
- * 초록 원형 버튼을 쓰지 않는 이유: 초록은 Spotify와 직접 연결되는 것에만 쓴다.
+ * 재생 어포던스는 커버다. 카드 본문 아무 데나 눌러도 재생되고, 칩과 버튼만 전파를
+ * 막는다. 키보드 접근은 커버 버튼이 맡는다 — 오른쪽에 원을 하나 더 두면 카드 전체가
+ * 이미 히트 영역이라 그 원이 장식으로만 남는다.
  */
 
 export type TrackEntryProps = {
@@ -29,6 +31,8 @@ export type TrackEntryProps = {
   note?: string
   dimensions?: string[]
   section: string
+  /** 커버 자리의 옅은 색. 카테고리를 따라간다. */
+  coverTint: string
   parentCurationId: number
 }
 
@@ -37,14 +41,18 @@ function dimensionLabel(d: string): string {
 }
 
 export function TrackEntry(props: TrackEntryProps) {
-  const [hovered, setHovered] = useState(false)
-  const { current, isPlaying, play, toggle } = usePlayer()
+  const { current, isPlaying, status, play, toggle } = usePlayer()
   const router = useRouter()
   const { busyTrackId, begin, end } = useDigging()
   const [error, setError] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number | null>(null)
 
+  const [hovered, setHovered] = useState(false)
   const isCurrent = current?.id === props.id
+  const playing = isCurrent && isPlaying
+  const loading = isCurrent && status === 'loading'
+  /** 원이 가운데로 커지는 상태 — hover / 재생 중 / 준비 중 */
+  const active = hovered || playing || loading
   const myDigging = busyTrackId === props.id
   const digLocked = busyTrackId !== null && !myDigging
 
@@ -102,187 +110,167 @@ export function TrackEntry(props: TrackEntryProps) {
   }
 
   return (
-    <div className="relative">
-      {/* 재생 중 표시: 왼쪽 여백의 teal 마커. 초록은 쓰지 않는다. */}
-      {isCurrent ? (
-        <span
-          aria-hidden
-          className="absolute -left-6 top-1 bottom-1 w-[2px]"
-          style={{ background: 'var(--teal)' }}
-        />
-      ) : null}
+    <div
+      className="flex flex-col gap-4 rounded-[2rem] bg-card p-6 transition-transform duration-200 sm:flex-row sm:items-start sm:gap-5 sm:p-6 sm:hover:-translate-y-0.5"
+      style={{
+        boxShadow: playing ? '0 0 0 3px var(--lime)' : undefined,
+        opacity: digLocked ? 0.55 : 1,
+      }}
+    >
+      {/* 번호 자리. 재생 중에는 이퀄라이저가 선다. 태블릿 아래에서는 숨긴다 —
+          순서는 이미 위에서 아래로 읽힌다. */}
+      <span className="hidden w-6 shrink-0 pt-7 lg:block">
+        {playing ? (
+          <span aria-hidden className="flex h-4 items-end gap-[3px]">
+            {[0, 0.35, 0.7].map((delay, i) => (
+              <span
+                key={i}
+                className="eq-bar block w-[3px] rounded-full bg-leaf"
+                style={{ height: 14, animationDelay: `${delay}s`, animationDuration: `${0.9 + i * 0.25}s` }}
+              />
+            ))}
+          </span>
+        ) : (
+          <span className="tnum text-[15px] text-[color:var(--muted-foreground)]">
+            {String(props.index).padStart(2, '0')}
+          </span>
+        )}
+      </span>
 
-      <div
-        className="grid gap-x-4 py-5"
-        style={{
-          // 인덱스 · 커버 · 본문. 시드 커버(최대 200px)와 위계가 뒤집히지 않게
-          // 항목 커버는 72px로 묶어 둔다.
-          gridTemplateColumns: '36px 72px 1fr',
-          opacity: isCurrent ? 1 : 0.92,
-        }}
+      {/*
+       * 커버가 재생 버튼이다. 카드 오른쪽에 원을 하나 더 두면 카드 전체가 이미
+       * 재생 히트 영역이라 그 원이 장식으로만 남는다 — 그래서 뺐다.
+       *
+       * 다만 원을 hover에만 띄우면 터치 기기에서는 재생 가능한지가 아예 안 보인다.
+       * 그래서 유휴에도 작은 원(32px, 반투명 크림)을 커버 오른쪽 아래에 두고,
+       * hover·포커스·재생 중에만 가운데로 커지며 색이 찬다.
+       */}
+      <button
+        type="button"
+        onClick={onPlay}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
+        aria-label={`${props.artist} — ${props.name} ${playing ? m.player.pause : m.player.play}`}
+        aria-pressed={playing}
+        className="group relative block h-22 w-22 shrink-0 overflow-hidden rounded-[22px] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf"
+        style={{ background: props.coverTint }}
       >
-        <button
-          type="button"
-          onClick={onPlay}
-          aria-label={`${props.artist} — ${props.name} ${isCurrent && isPlaying ? m.player.pause : m.player.play}`}
-          aria-pressed={isCurrent && isPlaying}
-          className="flex items-start pt-[3px] font-mono text-[12px] tracking-[0.05em] transition-colors"
-          style={{ color: hovered || isCurrent ? 'var(--foreground)' : 'var(--muted-foreground)' }}
-        >
-          {hovered ? (
-            <svg width="14" height="14" viewBox="0 0 14 14" className="mt-[2px]" aria-hidden>
-              {isCurrent && isPlaying ? (
-                <>
-                  <rect x="2" y="2" width="3.5" height="10" fill="currentColor" />
-                  <rect x="8.5" y="2" width="3.5" height="10" fill="currentColor" />
-                </>
-              ) : (
-                <path d="M3 2l9 5-9 5V2z" fill="currentColor" />
-              )}
-            </svg>
-          ) : isCurrent && isPlaying ? (
-            /* 재생 중에는 번호 대신 이퀄라이저가 선다. 막대마다 주기를 어긋나게
-               둬서 세 개가 한 몸으로 움직이지 않게 한다. */
-            <span aria-hidden className="mt-[5px] flex h-3 items-end gap-[2px]">
-              {[0, 0.35, 0.7].map((delay, i) => (
-                <span
-                  key={i}
-                  className="eq-bar block w-[2px]"
-                  style={{
-                    height: 12,
-                    background: 'var(--mustard)',
-                    animationDelay: `${delay}s`,
-                    animationDuration: `${0.9 + i * 0.25}s`,
-                  }}
-                />
-              ))}
-            </span>
-          ) : (
-            <span style={{ opacity: isCurrent ? 1 : 0.5 }}>
-              {String(props.index).padStart(2, '0')}
-            </span>
-          )}
-        </button>
+        {props.coverUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={props.coverUrl} alt="" loading="lazy" className="block h-full w-full object-cover" />
+        ) : null}
 
-        {/* 앨범 커버 — 이것도 재생 버튼이다. 반경 0, 그림자 없음
-            (그림자는 시드 커버 한 곳만). */}
-        <button
-          type="button"
-          onClick={onPlay}
-          tabIndex={-1}
+        {/* 유휴 스크림. hover·재생 중에만 깔린다 — 커버는 평소 제 색이어야 한다. */}
+        <span
           aria-hidden
-          className="relative block h-[72px] w-[72px] self-start"
+          className="absolute inset-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+          style={{ background: 'rgba(38,49,42,0.4)', opacity: active ? 1 : undefined }}
+        />
+
+        <span
+          aria-hidden
+          className="absolute flex items-center justify-center gap-[3px] rounded-full transition-all duration-200"
+          style={
+            active
+              ? {
+                  width: 44,
+                  height: 44,
+                  left: '50%',
+                  top: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  background: playing ? 'var(--leaf)' : 'var(--lemon)',
+                }
+              : {
+                  width: 32,
+                  height: 32,
+                  right: 6,
+                  bottom: 6,
+                  background: 'rgba(251,250,243,0.92)',
+                }
+          }
         >
-          {/* 커버는 항상 제 색으로 둔다. 어둡게 덮거나 불투명도를 낮추지 않는다. */}
-          {props.coverUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={props.coverUrl}
-              alt=""
-              loading="lazy"
-              className="block h-full w-full object-cover"
-            />
+          {loading ? (
+            <span className="tnum text-sm text-ink">…</span>
+          ) : playing ? (
+            <>
+              <span className="h-3.5 w-1 rounded-full bg-lemon" />
+              <span className="h-3.5 w-1 rounded-full bg-lemon" />
+            </>
           ) : (
-            <span className="block h-full w-full" style={{ background: 'var(--background-alt)' }} />
+            <svg
+              width={active ? 16 : 12}
+              height={active ? 16 : 12}
+              viewBox="0 0 18 18"
+              fill="none"
+              className="translate-x-[1px]"
+            >
+              <path d="M6 4L14 9L6 14V4Z" fill="var(--ink)" />
+            </svg>
           )}
-        </button>
+        </span>
+      </button>
 
-        {/*
-         * 본문 영역 전체가 재생 히트 영역이다. 인덱스 번호와 커버만 눌러야 했더니
-         * 과녁이 너무 좁았다. 키보드 접근은 왼쪽 인덱스 버튼이 맡으므로 여기엔
-         * role을 주지 않는다(같은 컨트롤을 두 번 읽히지 않게).
-         */}
-        <div onClick={onPlay} className="cursor-pointer">
-          <div
-            className="font-serif leading-tight"
-            style={{
-              fontSize: 'clamp(20px, 2vw, 26px)',
-              fontWeight: isCurrent ? 600 : 400,
-              color: isCurrent ? 'var(--foreground)' : 'rgba(244,239,230,0.90)',
-            }}
-          >
-            {props.name}
-          </div>
+      {/* 본문 전체가 재생 히트 영역이다. 키보드는 커버 버튼이 맡으므로 여기엔
+          role을 주지 않는다(같은 컨트롤을 두 번 읽히지 않게). */}
+      <div onClick={onPlay} className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5">
+        <span className="font-display text-[26px] font-extrabold leading-tight text-ink">{props.name}</span>
+        <span className="font-display text-base font-semibold text-[color:rgba(38,49,42,0.72)]">{props.artist}</span>
+        <span className="font-korean text-sm font-medium text-[color:var(--muted-foreground)]">
+          {props.album ?? '—'}
+          {props.year ? ` · ${props.year}` : ''}
+        </span>
 
-          <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[color:var(--muted-foreground)]">
-            {props.artist}
-          </div>
-          <div className="font-mono text-[10px]" style={{ color: 'rgba(244,239,230,0.35)' }}>
-            {props.album ?? '—'}
-            {props.year ? ` · ${props.year}` : ''}
-          </div>
+        {props.note ? (
+          /*
+           * 이 문장이 제품의 본문이다 — "이 곡이 왜 여기 있는지".
+           * 제목·아티스트·앨범 아래 평문으로 두면 메타데이터의 연장처럼 읽혀서 그냥
+           * 지나친다. 옅은 초록 면에 얹고 굵기를 500으로 올려 인용처럼 세운다.
+           */
+          <p className="font-korean mt-3 max-w-[660px] rounded-[1.25rem] bg-tint px-5 py-4 text-[17px] font-medium leading-[1.75] text-leaf-deep">
+            {cleanLlmText(props.note)}
+          </p>
+        ) : null}
 
-          {props.note ? (
-            /* 이 문장이 제품의 본문이다. 곡 제목 다음으로 크게 둔다
-               (14px → 16px, 폭 560 → 620). */
-            <p
-              className="font-korean-serif italic"
-              style={{
-                marginTop: 12,
-                // 곡 설명도 같은 이유로 접는다(14 ~ 16px).
-                fontSize: 'clamp(14px, 1.6vw, 16px)',
-                lineHeight: 1.7,
-                color: 'rgba(201,166,93,0.92)',
-                maxWidth: 620,
-              }}
+        {/* 액션 줄은 재생 히트 영역에서 뺀다 — 칩·버튼을 누를 때 재생이 같이
+            걸리지 않게 전파를 막는다. */}
+        <div className="mt-3.5 flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          {props.dimensions?.map((d) => (
+            <span
+              key={d}
+              className="font-korean rounded-full bg-tint px-4 py-2 text-sm font-medium text-leaf-deep"
             >
-              {stripMarkdownEmphasis(props.note)}
-            </p>
-          ) : null}
+              {dimensionLabel(d)}
+            </span>
+          ))}
 
-          {/* 액션 줄은 재생 히트 영역에서 뺀다 — 링크·버튼을 누를 때 재생이
-              같이 걸리지 않게 전파를 막는다. */}
-          <div
-            className="mt-[10px] flex flex-wrap items-center gap-1.5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {props.dimensions?.map((d) => (
-              <span
-                key={d}
-                className="font-korean-sans rounded-full border px-2.5 py-1 text-[10px]"
-                style={{ borderColor: 'rgba(59,107,115,0.5)', color: 'rgba(244,239,230,0.8)' }}
-              >
-                {dimensionLabel(d)}
-              </span>
-            ))}
+          <span className="min-w-[24px] flex-1" />
 
-            <span className="min-w-[120px] flex-1" />
-
-            {/* Open in Spotify 링크는 뺐다. 하단 독의 임베드가 그 자리에서
-                Spotify로 열어 주므로 항목마다 반복할 이유가 없다. */}
-            {myDigging && startedAt !== null ? (
-              <CurationProgress startedAt={startedAt} compact />
-            ) : (
-              <button
-                type="button"
-                onClick={dig}
-                disabled={digLocked}
-                className="font-korean-sans text-xs text-[color:var(--muted-foreground)] transition-colors hover:text-[color:var(--foreground)] disabled:opacity-30"
-                title={digLocked ? '다른 트랙 진행 중' : undefined}
-              >
-                {m.curation.actions.digDeeper}
-              </button>
-            )}
-          </div>
-
-          {error ? (
-            <div
-              className="font-korean-sans mt-2 border-l-2 px-3 py-2 text-[10px]"
-              style={{ borderColor: 'var(--film-red)', background: 'rgba(161,52,42,0.08)' }}
+          {/* Open in Spotify 링크는 뺐다. 하단 독의 임베드가 그 자리에서
+              Spotify로 열어 주므로 항목마다 반복할 이유가 없다. */}
+          {myDigging && startedAt !== null ? (
+            <CurationProgress startedAt={startedAt} compact />
+          ) : (
+            <button
+              type="button"
+              onClick={dig}
+              disabled={digLocked}
+              className="font-korean h-12 rounded-full bg-leaf-deep px-6.5 text-base font-bold text-ink-inverse transition-colors duration-200 hover:bg-leaf-hover focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-leaf disabled:cursor-not-allowed disabled:bg-disabled disabled:text-[color:rgba(38,49,42,0.5)]"
+              title={digLocked ? m.curation.actions.digLocked : undefined}
             >
-              {error}
-            </div>
-          ) : null}
+              {m.curation.actions.digDeeper}
+            </button>
+          )}
         </div>
+
+        {error ? (
+          <p className="font-korean mt-2 rounded-2xl bg-[color:rgba(196,86,47,0.1)] px-4 py-3 text-sm text-ink">
+            {error}
+          </p>
+        ) : null}
       </div>
 
-      <div
-        aria-hidden
-        className="h-px"
-        style={{ background: 'linear-gradient(to right, var(--border) 60%, transparent)' }}
-      />
     </div>
   )
 }

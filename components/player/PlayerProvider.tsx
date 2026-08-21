@@ -18,13 +18,20 @@ import { messages as m } from '@/lib/messages'
  * 갈아끼운다. 예전에는 트랙마다 iframe을 렌더해서 한 페이지에 10개가 깔렸다.
  *
  * 2026-08-16 브라우저 실측으로 확인한 것:
- * - EmbedController에 loadEntity(uri)가 있고, 컨트롤러와 iframe을 유지한 채
- *   곡만 바꾼다. 실제 메서드: loadUri, loadEntity, play, pause, resume,
+ * - EmbedController의 실제 메서드: loadUri, loadEntity, play, pause, resume,
  *   togglePlay, restart, seek, addListener, removeListener, destroy.
  * - 곡을 갈아끼우면 'ready'가 다시 발화한다. 그 콜백에서 play()를 부르면
  *   이어서 재생된다(클릭에서 소리까지 약 0.6초).
  * - 첫 재생이 사용자 클릭에서 시작되므로 자동재생 정책에 막히지 않는다.
  *   임베드가 독에 늘 보이므로 막혀도 사용자가 직접 누를 수 있다.
+ *
+ * 2026-08-21: loadEntity를 쓰지 않고 곡마다 iframe을 새로 만든다.
+ * loadEntity는 **살아 있는 iframe을 내비게이션**하는데, iframe 내비게이션은
+ * 최상위 세션 히스토리에 항목을 하나씩 밀어 넣는다. 상세 페이지에서 곡을 세 번
+ * 누르면 history.length가 3 → 4 → 5로 늘어 뒤로 가기를 그만큼 눌러야 홈으로
+ * 돌아갔다(브라우저 실측). 새 iframe을 삽입할 때의 최초 로드는 push가 아니라
+ * replace라 히스토리가 늘지 않으므로, 컨트롤러를 버리고 다시 만든다.
+ * 비용은 매번 iframe 재생성이고, 체감 지연은 loadEntity와 비슷하다.
  *
  * 임베드를 숨기지 않는 이유(약관·미리듣기 안내·폴백)는 docs/design-system.md.
  */
@@ -124,6 +131,8 @@ export function usePlayer(): PlayerState {
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const controllerRef = useRef<EmbedController | null>(null)
+  /** 연달아 누른 재생 요청 중 마지막 것만 살리기 위한 순번 */
+  const playSeqRef = useRef(0)
   const [current, setCurrent] = useState<PlayerTrack | null>(null)
   const [status, setStatus] = useState<PlayerState['status']>('idle')
   const [progress, setProgress] = useState(0)
@@ -140,25 +149,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const play = useCallback((track: PlayerTrack) => {
     setCurrent(track)
     setProgress(0)
-    const uri = `spotify:track:${track.id}`
-
-    if (controllerRef.current) {
-      // 컨트롤러/iframe은 그대로 두고 곡만 교체한다. 교체하면 'ready'가 다시
-      // 발화하고, 아래에서 등록해 둔 핸들러가 play()를 부른다.
-      setStatus('loading')
-      controllerRef.current.loadEntity(uri)
-      return
-    }
-
     setStatus('loading')
+    const uri = `spotify:track:${track.id}`
+    const seq = ++playSeqRef.current
+
+    // 이전 컨트롤러는 버린다. loadEntity로 같은 iframe을 내비게이션하면 브라우저
+    // 히스토리가 곡마다 하나씩 쌓인다(위 주석 참조).
+    controllerRef.current?.destroy()
+    controllerRef.current = null
+
     loadIframeApi()
       .then((api) => {
+        // 연달아 눌렀으면 마지막 것만 살린다.
+        if (seq !== playSeqRef.current) return
         const host = hostRef.current
         if (!host) throw new Error('no host')
         // createController는 넘긴 요소를 iframe으로 교체한다 — 자식을 하나 만들어 넘긴다.
+        // 새로 삽입한 iframe의 최초 로드는 replace라 히스토리를 늘리지 않는다.
         const el = document.createElement('div')
         host.replaceChildren(el)
         api.createController(el, { uri, width: '100%', height: 80, theme: 'dark' }, (controller) => {
+          if (seq !== playSeqRef.current) {
+            controller.destroy()
+            return
+          }
           controllerRef.current = controller
           controller.addListener('ready', () => controller.play())
           controller.addListener('playback_update', (e) => {
@@ -197,9 +211,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 /**
  * 하단 독.
  *
- * 톤은 임베드에 맞춘다. 임베드(?theme=0) 카드는 실측 #1F1F1F이고 우리가 못 바꾼다.
- * 바도 같은 색을 낮은 불투명도로 깔고 뒤를 흐려서, 임베드가 액자 없이 그대로
- * 얹혀도 경계가 생기지 않게 한다. 위쪽 경계는 1px 괘선이 아니라 72px 번짐이다.
+ * 지면 위에 떠 있는 잉크색 패널 하나다. 임베드(?theme=0) 카드는 실측 #1F1F1F이고
+ * 우리가 못 바꾸므로, 독을 그보다 조금 밝은 잉크색으로 두고 임베드를 그 안에
+ * 20px 반경으로 감싼다. 액자처럼 보이지 않게 패딩은 좌우 20px만 준다.
  *
  * 재생 전에는 독이 보이지 않는다. host는 컨트롤러가 생긴 뒤에만 iframe이 되므로
  * 비어 있을 때 감춰도 안전하다. 다만 DOM에서 빼면 안 된다 — 컨트롤러가 이 요소를
@@ -210,62 +224,39 @@ function Dock({ hostRef }: { hostRef: React.RefObject<HTMLDivElement | null> }) 
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 z-[100]"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-[100] px-4 pb-4 sm:px-6 sm:pb-6"
       style={{
-        // 투명도만 쓰고 블러는 걸지 않는다 — 뒤 지면이 그대로 비쳐야 독이
-        // 얹혀 있다는 느낌이 산다.
-        background: `rgba(31,31,31,${current ? 0.72 : 0})`,
         opacity: current ? 1 : 0,
-        pointerEvents: current ? undefined : 'none',
+        transition: 'opacity 320ms cubic-bezier(0.2, 0.8, 0.2, 1)',
         height: current ? undefined : 0,
         overflow: current ? undefined : 'hidden',
       }}
     >
-      {/* 위 경계는 선이 아니라 번짐이다. 바 위로 72px 그라디언트를 얕게 깔아
-          지면이 독으로 스며들게 한다(1px 괘선을 두면 잘린 것처럼 보인다). */}
-      {current ? (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0"
-          style={{
-            top: -72,
-            height: 72,
-            background: 'linear-gradient(to top, rgba(31,31,31,0.72), rgba(31,31,31,0))',
-          }}
-        />
-      ) : null}
-      {/* 좁은 화면에서는 임베드 한 줄만 남긴다 — 3분할을 유지하면 좌우 칸이
-          눌려서 글자가 두 줄로 접힌다. */}
-      <div className="mx-auto grid max-w-[1200px] grid-cols-1 items-center gap-4 px-4 py-3 md:grid-cols-[1fr_minmax(0,640px)_1fr] md:px-8">
-        {/* 왼쪽: 어디까지 왔는지 */}
-        <div className={`hidden md:block ${current ? '' : 'invisible'}`}>
-          <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[color:var(--muted-foreground)]">
+      <div
+        className="pointer-events-auto mx-auto flex max-w-[1440px] flex-col items-stretch gap-3 rounded-[2rem] bg-ink p-4 sm:flex-row sm:items-center sm:gap-7 sm:rounded-[2.25rem] sm:px-7 sm:py-4"
+        style={{ pointerEvents: current ? undefined : 'none' }}
+      >
+        {/* 왼쪽: 어디까지 왔는지. 좁은 화면에서는 임베드 한 줄만 남긴다. */}
+        <div className={`hidden shrink-0 flex-col gap-1 sm:flex sm:w-60 ${current ? '' : 'invisible'}`}>
+          <span className="font-display text-[13px] font-semibold uppercase tracking-[0.12em] text-lemon">
             {m.curation.nowDigging}
-          </div>
-          <div className="font-mono text-[12px] tabular-nums">
+          </span>
+          <span className="font-korean truncate text-sm font-medium text-[color:rgba(251,250,243,0.85)]">
             {current?.index && current.total
-              ? m.curation.playingPosition(current.index, current.total)
-              : '—'}
-          </div>
-          <div
-            className="font-korean-sans text-[10px] uppercase tracking-[0.1em]"
-            style={{ color: 'var(--teal)' }}
-          >
-            {current?.section ?? ''}
-          </div>
+              ? `${m.curation.playingPosition(current.index, current.total)}${current.section ? ` · ${current.section}` : ''}`
+              : (current?.section ?? '')}
+          </span>
         </div>
 
-        {/* 가운데: 임베드. 액자(테두리·패딩)를 두지 않는다 — 바 배경이 카드와
-            같은 색이라 그대로 놓으면 경계가 사라진다.
-            host는 항상 DOM에 둔다 — 컨트롤러가 이 요소를 iframe으로 바꾸고,
-            이후 곡 교체는 같은 iframe에서 일어나므로 언마운트하면 안 된다. */}
-        <div style={{ display: current ? 'block' : 'none' }}>
+        {/* 가운데: 임베드. host는 항상 DOM에 둔다 — 컨트롤러가 이 요소를 iframe으로
+            바꾸고, 이후 곡 교체는 같은 iframe에서 일어나므로 언마운트하면 안 된다.
+            Open in Spotify는 임베드 안에 이미 있어서 우리가 또 걸지 않는다. */}
+        <div
+          className="min-w-0 flex-1 overflow-hidden rounded-[20px]"
+          style={{ display: current ? 'block' : 'none', background: EMBED_CARD }}
+        >
           <div ref={hostRef} style={{ minHeight: 80 }} />
         </div>
-
-        {/* 오른쪽은 비워 둔다 — 임베드를 가운데에 잡아 두는 역할만 한다.
-            Open in Spotify는 임베드 안에 이미 있어서 우리가 또 걸지 않는다. */}
-        <div aria-hidden className="hidden md:block" />
       </div>
     </div>
   )

@@ -1,11 +1,11 @@
 import { ImageResponse } from 'next/og'
 
 /**
- * Browser-tab favicon. Rendered at build time to a static asset.
+ * 브라우저 탭 파비콘. 빌드 때 정적 자산으로 렌더된다.
  *
- * Liner Chat identity: a single display-serif `L` in warm off-white over
- * near-black, matching the page palette. The glyph stays legible down to
- * 16px in real browser chrome.
+ * 표식은 워드마크의 두 요소를 그대로 줄인 것이다 — 굵은 `L`과 레몬색 점.
+ * 32px에서 점이 사라지지 않게 지름을 7px로 크게 잡았다. 지면은 아이보리가
+ * 아니라 leaf다 — 밝은 파비콘은 밝은 브라우저 크롬에 묻힌다.
  */
 export const size = { width: 32, height: 32 }
 export const contentType = 'image/png'
@@ -20,17 +20,27 @@ export default function Icon() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#0B0B0E',
-          color: '#F4EFE6',
-          fontFamily: 'serif',
-          fontSize: 26,
-          fontWeight: 400,
-          // Optical centering — descenderless caps sit slightly low otherwise.
-          paddingBottom: 2,
-          letterSpacing: '-0.02em',
+          background: '#3F7A4E',
+          color: '#FBFAF3',
+          fontFamily: 'sans-serif',
+          fontSize: 24,
+          fontWeight: 800,
+          letterSpacing: '-0.04em',
+          position: 'relative',
         }}
       >
-        L
+        <div style={{ display: 'flex', paddingRight: 6, paddingBottom: 1 }}>L</div>
+        <div
+          style={{
+            position: 'absolute',
+            right: 5,
+            bottom: 8,
+            width: 7,
+            height: 7,
+            borderRadius: 999,
+            background: '#F2C230',
+          }}
+        />
       </div>
     ),
     size
