@@ -79,6 +79,8 @@ const PRICES: { prefix: string; input: number; output: number; cacheWrite: numbe
   { prefix: 'claude-opus-4', input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5 },
   { prefix: 'claude-sonnet-5', input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
   { prefix: 'claude-sonnet-4', input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
+  // Haiku 5.5: 프롬프트 ≤100K 단가(초과 시 $0.50/$2.50 — 이 앱의 콜은 모두 100K 미만).
+  { prefix: 'claude-haiku-5', input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   { prefix: 'claude-haiku-4', input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.1 },
 ]
 const WEB_SEARCH_USD_PER_1K = 10

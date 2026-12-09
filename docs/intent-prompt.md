@@ -7,8 +7,8 @@
 
 ## 모델 / 호출 정책
 
-- `claude-haiku-4-5`
-- temperature: 0.0 (가능한 결정적으로)
+- `claude-haiku-5-5` (2026-12-09, 이전 Haiku 4.5)
+- temperature 없음: SDK 1.x(API 2026-10-21)가 거부한다. 대신 tool에 `strict: true`(+ `additionalProperties: false`)로 출력을 스키마에 고정
 - max_tokens: 1000
 - tool_choice: 강제 (`submit_intent`)
 - **8초 로컬 타임아웃** (AbortController). Haiku는 정상적으로 1-3s인데, 로컬 캡이

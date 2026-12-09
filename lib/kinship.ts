@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { anthropic, MODELS, supportsTemperature } from './anthropic'
+import { anthropic, MODELS } from './anthropic'
 import { usageOf, type UsageLedger, type UsageStage } from './usage'
 import { cleanLlmText } from './format'
 // Type-only: keeps the supplement feedback contract in lockstep with the
@@ -629,8 +629,7 @@ async function callSonnet(args: {
         // recs.
         // 2026-08-16: Claude 5 세대(Sonnet 5)는 temperature 파라미터를 거부한다
         // ("temperature is deprecated for this model", 400) — 보내지 않는다. 다양성/일관성 조절은
-        // 이제 프롬프트와 판정 콜(선별)이 맡는다.
-        ...(supportsTemperature(MODELS.kinship) ? { temperature: 0.6 } : {}),
+        // 이제 프롬프트와 판정 콜(선별)이 맡는다. 2026-12-09: SDK 1.x는 모든 모델에서 거부 — 분기 제거.
         // The ~11.5k-token system prompt (count_tokens 실측 2026-08-16 — 한국어라 4.5k가 아니다) is static; ephemeral caching (5min
         // TTL) makes retry/supplement calls and digging-chain follow-ups hit
         // the cache instead of re-processing it (input cost -90%, TTFT down).

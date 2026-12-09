@@ -25,7 +25,7 @@ save gate가 abort된 큐레이션의 DB 기록을 차단한다(응답으로는 
 
 ## 1. Intent classify (`lib/intent.ts`)
 
-**입력**: `string` (사용자 자연어) · **출력**: `Intent` · **모델**: `claude-haiku-4-5` (tool use)
+**입력**: `string` (사용자 자연어) · **출력**: `Intent` · **모델**: `claude-haiku-5-5` (tool use, strict)
 
 의도는 2종뿐: `kinship_curate`(seed는 항상 `track_text`, + optional
 `depth: 'mainstream'|'balanced'|'deep'` — 사용자가 **명시적으로** 깊이를 조향한

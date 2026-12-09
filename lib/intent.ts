@@ -77,8 +77,11 @@ const SYSTEM_PROMPT = `너는 음악 큐레이션 챗봇의 의도 분류기다.
 const INTENT_TOOL = {
   name: 'submit_intent',
   description: '분류된 의도를 제출한다.',
+  // temperature 0 대체(SDK 1.x에서 제거): strict로 입력을 스키마에 정확히 맞춘다.
+  strict: true,
   input_schema: {
     type: 'object' as const,
+    additionalProperties: false,
     required: ['kind'],
     properties: {
       kind: {
@@ -100,6 +103,7 @@ const INTENT_TOOL = {
           },
         },
         required: ['type', 'track_query'],
+        additionalProperties: false,
       },
       depth: {
         type: 'string',
@@ -117,6 +121,7 @@ const INTENT_TOOL = {
           note: { type: 'string', description: '왜 그 곡을 댔는지 원문 표현' },
         },
         required: ['track'],
+        additionalProperties: false,
       },
       focus_dimension: {
         type: 'string',
@@ -144,7 +149,6 @@ export async function classifyIntent(text: string): Promise<Intent> {
       {
         model: MODELS.intent,
         max_tokens: 1000,
-        temperature: 0,
         system: SYSTEM_PROMPT,
         tools: [INTENT_TOOL],
         tool_choice: { type: 'tool', name: INTENT_TOOL.name },

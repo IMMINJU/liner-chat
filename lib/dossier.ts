@@ -244,8 +244,10 @@ export async function buildSeedDossier(args: {
     const apiCall = anthropic().messages.create(
       {
         model: MODELS.dossier,
-        max_tokens: 1200,
-        temperature: 0,
+        // Haiku 5.5: thinking 토큰도 max_tokens에 포함되고 토크나이저가 +30% — 1200이면 JSON이 잘릴 수 있어 3000,
+        // 20s 캡 안에 들도록 effort low(SDK 1.x는 temperature를 받지 않는다).
+        max_tokens: 3000,
+        output_config: { effort: 'low' },
         system: SYSTEM,
         tools: [
           {

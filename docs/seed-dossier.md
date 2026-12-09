@@ -39,8 +39,8 @@
 
 ### 콜 구성
 
-- 모델: Haiku 4.5(`MODELS.dossier`) + Anthropic 서버측 `web_search_20250305`(max_uses 3). temperature 0,
-  max_tokens 1200. tool_choice는 쓰지 않는다(서버 도구와 클라이언트 도구를 한 스텝에 섞으면 검색이 안 도는
+- 모델: Haiku 5.5(`MODELS.dossier`, 2026-12-09 상향) + Anthropic 서버측 `web_search_20250305`(max_uses 3).
+  temperature 없음(SDK 1.x가 거부), `output_config.effort: low`, max_tokens 3000(thinking 토큰 포함·토크나이저 +30%). tool_choice는 쓰지 않는다(서버 도구와 클라이언트 도구를 한 스텝에 섞으면 검색이 안 도는
   제약이 있어 JSON 코드블록 텍스트로 받는다).
 - 지시: 코드/키는 **검색 결과에 있을 때만**(없으면 null, 짐작 금지) / 외부 사실 ≤4(출처 URL 필수) /
   평론이 **명시적으로** 비교한 곡 ≤3(모델 의견 금지). 로마숫자 분석은 시키지 않는다.
